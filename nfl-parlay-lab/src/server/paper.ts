@@ -1,21 +1,21 @@
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
-import {fullSignature} from '../lib/fourOptions.ts';
+import {fullPickKey,fullSignature,type ResearchSlot} from '../lib/fourOptions.ts';
 import {contractHit,contractPush} from '../lib/propMarkets.ts';
 import {americanToDecimal} from '../lib/odds.ts';
 import {eligibilityWarnings,validateLegs} from '../lib/optimizer.ts';
 import type {Ticket,Candidate} from '../lib/types.ts';
 import {ensurePaperStake} from './paperSchema.ts';
 import {effectiveStakeCents,parseStake} from '../lib/stake.ts';
-import {PAPER_STAKE_CENTS,PAPER_START_CENTS,PAPER_STRATEGIES,type PaperStrategy,type PaperOutcome} from '../lib/paper.ts';
-import {RISK_OPTIONS,type ResearchSlot} from '../lib/fourOptions.ts';
+import {PAPER_STAKE_CENTS,PAPER_START_CENTS,PAPER_STRATEGIES,paperPayout,type PaperStrategy,type PaperOutcome} from '../lib/paper.ts';
 import {nflDate} from '../lib/sundayWindow.ts';
 import {currentSeason} from '../lib/service.ts';
 import {freeSchedule} from './freeResearch.ts';
 import {multiResearch,type ProviderKeys} from './multiProvider.ts';
-import {gradeSavedTickets,savedGrades,finalized,type LegGrade} from './savedGrades.ts';
+import {gradeSavedTickets,savedGrades,type LegGrade} from './savedGrades.ts';
 import {phaseHealth} from './collectionHealth.ts';
 import {collectorStatus} from './collector.ts';
+import {gradeSportsWagers,sportsPaperReturn} from './sportsPaperGrades.ts';
 type Db=Database.Database;
 export type PaperConfig={enabled:boolean;leadMinutes:number;closeMinutes:number;days:number[]};
 export type PaperSlate={key:string;season:number;week:number;date:string;firstKickoff:number;gameIds:string[];label:string;games?:PaperGame[]};
@@ -82,38 +82,44 @@ export function capturePaperTicket(db:Db,slate:PaperSlate,strategy:PaperStrategy
   const existing=db.prepare('SELECT id FROM paper_wagers WHERE slate_key=? AND strategy=?').get(slate.key,strategy) as {id:number}|undefined;
   if(existing)return {id:existing.id,created:false};
   // Scope changes and legacy date slates must not debit the exact same strategy/selections again.
-  const signature=fullSignature(ticket),previous=db.prepare('SELECT id,ticket_json FROM paper_wagers WHERE strategy=?').all(strategy) as {id:number;ticket_json:string}[];
+  const signature=fullSignature(ticket),previous=db.prepare("SELECT id,ticket_json FROM paper_wagers WHERE strategy=? AND sport='nfl'").all(strategy) as {id:number;ticket_json:string}[];
   const duplicate=previous.find(w=>fullSignature(JSON.parse(w.ticket_json))===signature);if(duplicate)return {id:duplicate.id,created:false};
   if(mode==='automatic'&&!paperWindow(slate,paperConfig(db),now).due)throw new PaperError('Automatic capture window is closed; no retroactive wager.');
-  assertCurrentPick6(ticket,slate,now);const stake=paperStakeCents(db);if(sumCash(db)<stake)throw new PaperError('Insufficient available virtual funds; no wager recorded.');
-  const inserted=db.prepare('INSERT INTO paper_wagers(slate_key,season,week,nfl_date,strategy,created_at,capture_mode,stake_cents,theoretical_decimal,legs_json,ticket_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(slate.key,slate.season,slate.week,slate.date,strategy,now,mode,stake,ticket.decimal,JSON.stringify(ticket.legs),JSON.stringify(ticket));const id=Number(inserted.lastInsertRowid);
+  assertCurrentPick6(ticket,slate,now);
+  const picks=new Set(ticket.legs.map(fullPickKey));
+  if(paperWagersForGames(db,slate).some(w=>w.legs.some(l=>picks.has(fullPickKey(l)))))throw new PaperError('A pick is already on a saved paper wager for these games.');
+  const grades=ticket.legs.map(l=>({player:l.name,pos:l.pos,market:l.market,side:l.side,line:l.line,status:'pending' as const,hit:null,actual:null,reason:'awaiting-final-result'}));
+  return {id:recordPaperWager(db,{key:slate.key,season:slate.season,week:slate.week,date:slate.date},strategy,'nfl',mode,now,ticket.decimal,ticket.legs,ticket,grades),created:true};
+ }).immediate();
+}
+
+/** The caller validates quotes and owns the write transaction. */
+export function recordPaperWager(db:Db,slate:Pick<PaperSlate,'key'|'season'|'week'|'date'>,strategy:PaperStrategy,sport:string,mode:'automatic'|'manual',now:number,decimal:number,legs:unknown[],ticket:unknown,grades:LegGrade[]){
+  const stake=paperStakeCents(db);
+  if(sumCash(db)<stake)throw new PaperError('Insufficient available virtual funds; no wager recorded.');
+  if(!Number.isFinite(decimal)||!Number.isSafeInteger(Math.round(stake*decimal)))throw new PaperError('Theoretical paper payout cannot be represented safely.');
+  const inserted=db.prepare('INSERT INTO paper_wagers(slate_key,season,week,nfl_date,strategy,created_at,capture_mode,stake_cents,theoretical_decimal,legs_json,ticket_json,sport) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(slate.key,slate.season,slate.week,slate.date,strategy,now,mode,stake,decimal,JSON.stringify(legs),JSON.stringify(ticket),sport);
+  const id=Number(inserted.lastInsertRowid);
   db.prepare('INSERT INTO paper_ledger(event_key,wager_id,created_at,kind,amount_cents,note) VALUES(?,?,?,?,?,?)').run(`stake:${id}`,id,now,'stake',-stake,`$${stake%100?(stake/100).toFixed(2):stake/100} simulated wager; estimated combined payout, no sportsbook bet.`);
   db.prepare('INSERT INTO paper_settlements(wager_id,status) VALUES(?,?)').run(id,'pending');
-  db.prepare('INSERT INTO paper_ticket_grades(ticket_id,status,legs_json,checked_at,finalized) VALUES(?,?,?,?,0)').run(id,'pending',JSON.stringify(ticket.legs.map(l=>({player:l.name,pos:l.pos,market:l.market,side:l.side,line:l.line,status:'pending',hit:null,actual:null,reason:'awaiting-final-result'}))),now);
-  return {id,created:true};
- }).immediate();
+  db.prepare('INSERT INTO paper_ticket_grades(ticket_id,status,legs_json,checked_at,finalized) VALUES(?,?,?,?,0)').run(id,'pending',JSON.stringify(grades),now);
+  return id;
 }
 function proven(leg:LegGrade){return leg.rulesVersion==='research-fullgame-v1'&&['nflverse','espn'].includes(leg.resultSource??'')&&!!leg.resultGameId&&!!leg.resultDate&&(leg.status==='void'?leg.reason==='explicit-final-boxscore-did-not-play':typeof leg.actual==='number'&&Number.isFinite(leg.actual));}
 export function paperReturn(legs:Candidate[],grades:LegGrade[],stakeCents:number=PAPER_STAKE_CENTS):{status:PaperOutcome;returnCents:number;finalized:boolean}{
  if(legs.length!==6||grades.length!==6)return {status:'pending',returnCents:0,finalized:false};
  const valid=grades.every((g,i)=>g.player===legs[i].name&&g.market===legs[i].market&&g.side===legs[i].side&&g.line===legs[i].line&&['settled','push','void','pending'].includes(g.status)&&(g.status==='pending'||proven(g))&&(g.status!=='settled'||(g.hit===0||g.hit===1)&&!contractPush(g.actual!,legs[i].side,legs[i].line)&&Number(contractHit(g.actual!,legs[i].side,legs[i].line))===g.hit)&&(g.status!=='push'||contractPush(g.actual!,legs[i].side,legs[i].line)));
  if(!valid)return {status:'pending',returnCents:0,finalized:false};
- const done=finalized(grades);
- if(grades.some(g=>g.status==='settled'&&g.hit===0))return {status:'loss',returnCents:0,finalized:done};
- if(!done)return {status:'pending',returnCents:0,finalized:false};
- const active=legs.filter((_,i)=>grades[i].status==='settled');
- if(!active.length)return {status:grades.every(g=>g.status==='push')?'push':'void',returnCents:stakeCents,finalized:true};
- const amount=Math.round(stakeCents*active.reduce((v,l)=>v*americanToDecimal(l.odds),1));
- if(!Number.isSafeInteger(amount))return {status:'pending',returnCents:0,finalized:false};
- return {status:active.length<6?'push-adjusted-win':'win',returnCents:amount,finalized:true};
+ return paperPayout(legs,grades,stakeCents);
 }
 /** Append deltas, including reversals; never edit historical ledger entries or quoted selections. */
 export function reconcilePaperLedger(db:Db,now=Date.now()){
- const wagers=db.prepare('SELECT * FROM paper_wagers').all() as Wager[];
+ const wagers=db.prepare('SELECT * FROM paper_wagers').all() as (Wager&{sport:string})[];
  for(const w of wagers){
   db.transaction(()=>{
    const latest=db.prepare('SELECT legs_json FROM paper_ticket_grades WHERE ticket_id=?').get(w.id) as {legs_json:string}|undefined;
-   let outcome:ReturnType<typeof paperReturn>;try{outcome=paperReturn(JSON.parse(w.legs_json),JSON.parse(latest?.legs_json??'[]'),w.stake_cents);}catch{return;}
+   const returnForSport=w.sport==='nfl'?paperReturn:sportsPaperReturn;
+   let outcome:ReturnType<typeof paperReturn>;try{outcome=returnForSport(JSON.parse(w.legs_json),JSON.parse(latest?.legs_json??'[]'),w.stake_cents);}catch{return;}
    const previous=db.prepare('SELECT * FROM paper_settlements WHERE wager_id=?').get(w.id) as {status:PaperOutcome;return_cents:number;revision:number}|undefined;
    if(previous?.status===outcome.status&&previous.return_cents===outcome.returnCents){db.prepare('UPDATE paper_settlements SET checked_at=? WHERE wager_id=?').run(now,w.id);return;}
    const revision=(previous?.revision??0)+1,delta=outcome.returnCents-(previous?.return_cents??0);
@@ -123,11 +129,23 @@ export function reconcilePaperLedger(db:Db,now=Date.now()){
  }
 }
 export async function gradePaperWagers(db:Db,f:typeof fetch=fetch,now=Date.now()){
- const result=await gradeSavedTickets(db,f,now,{store:'paper',recheckFinalized:true});reconcilePaperLedger(db,now);return result;
+ const [nfl,sports]=await Promise.allSettled([gradeSavedTickets(db,f,now,{store:'paper',recheckFinalized:true}),gradeSportsWagers(db,f,now)]);
+ reconcilePaperLedger(db,now);
+ return {checked:[nfl,sports].reduce((sum,r)=>sum+(r.status==='fulfilled'?r.value.checked:0),0),providerErrors:[...new Set([nfl,sports].flatMap(r=>r.status==='fulfilled'?r.value.providerErrors:['Paper result checks could not be completed.']))]};
 }
 const recordRun=(db:Db,slate:string|null,mode:string,status:string,captured:number,notes:string[],now:number)=>db.prepare('INSERT INTO paper_runs(created_at,slate_key,mode,status,captured,notes_json) VALUES(?,?,?,?,?,?)').run(now,slate,mode,status,captured,JSON.stringify(notes));
+function paperWagersForGames(db:Db,slate:PaperSlate){
+ const games=new Set(slate.gameIds);
+ const rows=db.prepare("SELECT slate_key,strategy,legs_json,ticket_json FROM paper_wagers WHERE sport='nfl'").all() as Pick<Wager,'slate_key'|'strategy'|'legs_json'|'ticket_json'>[];
+ return rows.map(row=>({...row,legs:JSON.parse(row.legs_json) as Candidate[]})).filter(row=>row.legs.some(l=>games.has(l.gameId)));
+}
 export async function previewPaper(db:Db,slate:PaperSlate,keys:ProviderKeys,f:typeof fetch=fetch,now=Date.now()){
- const result=await multiResearch(db,keys,'FULL','ALL',f,now,false,new Set(slate.gameIds));return {...result,options:result.options as ResearchSlot<Ticket>[]};
+ const wagers=paperWagersForGames(db,slate),recorded=new Map<PaperStrategy,Ticket>(),reserved=new Set<string>();
+ for(const w of wagers){
+  if(w.slate_key===slate.key)recorded.set(w.strategy,JSON.parse(w.ticket_json) as Ticket);
+  for(const l of w.legs)reserved.add(fullPickKey(l));
+ }
+ const result=await multiResearch(db,keys,'FULL','ALL',f,now,false,new Set(slate.gameIds),{recorded,reserved});return {...result,options:result.options as ResearchSlot<Ticket>[]};
 }
 export async function capturePaperSlate(db:Db,slate:PaperSlate,keys:ProviderKeys,f:typeof fetch=fetch,now=Date.now(),mode:'automatic'|'manual'='manual',strategy?:PaperStrategy,generate:()=>Promise<{options:ResearchSlot<Ticket>[]}>=()=>previewPaper(db,slate,keys,f,now)){
  const started=Date.now();const needed=(strategy?[strategy]:PAPER_STRATEGIES).filter(s=>!db.prepare('SELECT id FROM paper_wagers WHERE slate_key=? AND strategy=?').get(slate.key,s));
@@ -148,8 +166,8 @@ export async function paperCycle(db:Db,f:typeof fetch=fetch,now=Date.now(),keys=
  return {captured,providerErrors:[...new Set(errors)],enabled:config.enabled};
 }
 export function paperDashboard(db:Db,now=Date.now(),history:{before?:number;strategy?:PaperStrategy}={}){
- const rows=db.prepare('SELECT w.*,s.status,s.return_cents,s.revision,s.checked_at FROM paper_wagers w JOIN paper_settlements s ON s.wager_id=w.id ORDER BY w.id DESC').all() as (Wager&{status:PaperOutcome;return_cents:number;revision:number;checked_at:number})[];
- const grades=savedGrades(db,{store:'paper'}),availableCents=sumCash(db),outstandingCents=rows.filter(r=>r.status==='pending').reduce((n,r)=>n+r.stake_cents,0);
+ const rows=db.prepare("SELECT w.*,s.status,s.return_cents,s.revision,s.checked_at FROM paper_wagers w JOIN paper_settlements s ON s.wager_id=w.id WHERE w.sport='nfl' ORDER BY w.id DESC").all() as (Wager&{status:PaperOutcome;return_cents:number;revision:number;checked_at:number})[];
+ const grades=savedGrades(db,{store:'paper'}),availableCents=sumCash(db),outstandingCents=(db.prepare("SELECT COALESCE(SUM(w.stake_cents),0) AS total FROM paper_wagers w JOIN paper_settlements s ON w.id=s.wager_id WHERE s.status='pending'").get() as {total:number}).total;
  const metrics=(group:typeof rows)=>{const closed=group.filter(r=>r.status!=='pending'),stake=closed.reduce((n,r)=>n+r.stake_cents,0),profit=closed.reduce((n,r)=>n+r.return_cents-r.stake_cents,0);let legWins=0,legLosses=0,legPushes=0,legVoids=0,legPending=0;for(const w of group)for(const l of grades[w.id]?.legs??[]){if(l.status==='settled'&&proven(l)&&l.hit===1)legWins++;else if(l.status==='settled'&&proven(l)&&l.hit===0)legLosses++;else if(l.status==='push'&&proven(l))legPushes++;else if(l.status==='void'&&proven(l))legVoids++;else legPending++;}const wins=group.filter(r=>r.status==='win'||r.status==='push-adjusted-win').length,losses=group.filter(r=>r.status==='loss').length;return {ticketAccuracy:wins+losses?wins/(wins+losses):null,wagers:group.length,pending:group.length-closed.length,wins:group.filter(r=>r.status==='win'||r.status==='push-adjusted-win').length,losses:group.filter(r=>r.status==='loss').length,pushes:group.filter(r=>r.status==='push').length,voids:group.filter(r=>r.status==='void').length,settledStakeCents:stake,profitCents:profit,roi:stake?profit/stake:null,legWins,legLosses,legPushes,legVoids,legPending,legAccuracy:legWins+legLosses?legWins/(legWins+legLosses):null};};
  const by=(key:(w:typeof rows[number])=>string)=>[...new Set(rows.map(key))].sort().map(k=>({key:k,...metrics(rows.filter(w=>key(w)===k))}));
  const historyRows=rows.filter(w=>(history.before===undefined||w.id<history.before)&&(!history.strategy||w.strategy===history.strategy)),page=historyRows.slice(0,100);

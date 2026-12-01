@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import {SCHEMA} from '../src/server/db.ts';
+import {PAPER_SCHEMA,ensurePaperStake} from '../src/server/paperSchema.ts';
+import {slateOptions,slatePicks,SPORT_FEEDS} from '../src/lib/sports/slate.ts';
+import {saveSportsWager,sportsPaperHistory,sportsPaperOptionId} from '../src/server/sportsPaper.ts';
+import {gradeSportsLeg,gradeSportsWagers,type PaperSport} from '../src/server/sportsPaperGrades.ts';
+import {paperCycle,paperDashboard,reconcilePaperLedger} from '../src/server/paper.ts';
+
+const now=Date.parse('2026-12-01T18:00:00Z');
+const kickoff=new Date(now+3600_000).toISOString();
+const markets={NBA:'player_points',MLB:'batter_hits',MMA:'h2h'};
+const counts={NBA:4,MLB:6,MMA:8};
+
+function fixture(db:Database.Database,sport:PaperSport,price=-110){
+  const data=Array.from({length:32},(_,i)=>({
+    id:String(i+101), sport_key:SPORT_FEEDS[sport].key, home_team:`Home ${i}`,away_team:`Away ${i}`,commence_time:kickoff,
+    bookmakers:[{key:'fanduel',markets:[{key:markets[sport],last_update:new Date(now-1000).toISOString(),
+      outcomes:[{name:sport==='MMA'?`Home ${i}`:'Over',description:sport==='MMA'?'':`Player ${i}`,point:sport==='MMA'?null:2,
+        player_id:`player:${i}`,price}]}]}],
+  }));
+  db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`sports-slate:v1:${sport}`,JSON.stringify({data}),now);
+  const option=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',counts[sport])[0];
+  return {data,option,id:sportsPaperOptionId(sport,option)};
+}
+
+test('sports paper saves immutable 4–8 pick quotes and reconciles PropLine results on the shared ledger',async()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  try {
+    const finalByUrl=new Map<string,unknown>();
+    for(const sport of ['NBA','MLB','MMA'] as const){
+      const {data,id,option}=fixture(db,sport);
+      assert.throws(()=>saveSportsWager(db,sport,'Safer',counts[sport],'0'.repeat(64),now),/changed or expired/);
+      const saved=saveSportsWager(db,sport,'Safer',counts[sport],id,now);
+      assert.deepEqual(saveSportsWager(db,sport,'Safer',counts[sport],id,now),{created:false,id:saved.id});
+      const updated=fixture(db,sport,-105);
+      assert.throws(()=>saveSportsWager(db,sport,'Safer',counts[sport],updated.id,now),/already on a saved/);
+      assert.throws(()=>db.prepare('UPDATE paper_wagers SET legs_json=? WHERE id=?').run('[]',saved.id),/immutable/);
+      assert.equal(sportsPaperHistory(db,sport).wagers[0].legs.length,counts[sport]);
+      for(const [index,leg] of option.legs.entries()){
+        const event=data.find(row=>row.id===leg.event)!;
+        const stats=sport==='MMA'?[{stat_type:'fight_winner',player_name:event.home_team,stat_value:1}]:
+          [{stat_type:sport==='NBA'?'points':'hits',player_name:leg.player,player_id:leg.playerId,stat_value:sport==='MLB'&&index===0?2:4}];
+        finalByUrl.set(`/v1/sports/${SPORT_FEEDS[sport].key}/events/${event.id}/stats`,{...event,status:sport==='MMA'&&index===0?'cancelled':'final',stats});
+      }
+    }
+    assert.equal(paperDashboard(db).wagers.length,0);
+    assert.equal(paperDashboard(db).outstandingCents,3000);
+    assert.equal(sportsPaperHistory(db,'NBA').availableCents,97000);
+    let calls=0,offline=false;
+    const mock:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));
+      assert.equal(url.origin,'https://api.prop-line.com');
+      assert.equal(new Headers(init?.headers).get('X-API-Key'),'test-key');
+      assert.equal(init?.redirect,'error');
+      assert.ok(finalByUrl.has(url.pathname));
+      calls++;
+      return offline?new Response(null,{status:503}):Response.json(finalByUrl.get(url.pathname));
+    };
+    const finalAt=now+5*3600000;
+    assert.equal((await gradeSportsWagers(db,mock,now,'test-key')).checked,0);
+    assert.equal((await gradeSportsWagers(db,mock,finalAt,'test-key')).checked,3);
+    assert.equal(calls,18);
+    db.prepare('UPDATE paper_settings SET enabled=0 WHERE id=1').run();
+    const cycle=await paperCycle(db,mock,finalAt);
+    assert.deepEqual(cycle.providerErrors,[]);
+    assert.equal(sportsPaperHistory(db,'NBA').wagers[0].status,'win');
+    assert.equal(sportsPaperHistory(db,'MLB').wagers[0].status,'push-adjusted-win');
+    assert.equal(sportsPaperHistory(db,'MMA').wagers[0].grades[0].status,'void');
+    assert.equal(paperDashboard(db).outstandingCents,0);
+    await gradeSportsWagers(db,mock,finalAt+1000,'test-key');
+    assert.equal(calls,18);
+    const nba=[...finalByUrl.keys()].find(k=>k.includes('basketball_nba'))!;
+    const result=finalByUrl.get(nba) as {stats:{stat_value:number}[]};
+    result.stats[0].stat_value=1;
+    await gradeSportsWagers(db,mock,finalAt+16*60_000,'test-key','NBA');
+    reconcilePaperLedger(db,finalAt+16*60_000);
+    assert.equal(sportsPaperHistory(db,'NBA').wagers[0].status,'loss');
+    assert.equal((db.prepare("SELECT count(*) AS n FROM paper_ledger WHERE kind='correction' AND amount_cents<0").get() as {n:number}).n,1);
+    offline=true;
+    const outage=await gradeSportsWagers(db,mock,finalAt+32*60_000,'test-key','NBA');
+    assert.equal(outage.providerErrors.length,1);
+    reconcilePaperLedger(db,finalAt+32*60_000);
+    assert.equal(sportsPaperHistory(db,'NBA').wagers[0].status,'loss');
+  }finally{db.close();}
+});
+
+test('final results require matching events, unique player evidence and sufficient MMA round precision',()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  try {
+    const {data}=fixture(db,'NBA');
+    const event=data[0],leg=slatePicks(data,'NBA','fanduel',now)[0];
+    const stat={player_name:leg.player,player_id:leg.playerId,stat_type:'points',stat_value:35};
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'in_progress',stats:[stat]}).status,'pending');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,commence_time:new Date(now).toISOString(),status:'final',stats:[stat]}).status,'pending');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[stat,stat]}).status,'pending');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[{...stat,player_id:'wrong'}]}).status,'pending');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[{...stat,stat_type:'minutes',stat_value:0}]}).status,'void');
+    const mma=fixture(db,'MMA'),fight=mma.data[0];
+    const fightLeg={...slatePicks(mma.data,'MMA','fanduel',now)[0],market:'total_rounds',side:'Over',line:2.5};
+    const completed={stat_type:'completed_rounds',stat_value:2};
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[completed]}).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:2.25}]}).hit,0);
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:2.75}]}).hit,1);
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:3}]}).hit,1);
+  }finally{db.close();}
+});
+
+test('sport migration preserves existing NFL rows and grade references',()=>{
+  const db=new Database(':memory:');
+  db.exec(PAPER_SCHEMA.replace("sport TEXT NOT NULL DEFAULT 'nfl', ",''));
+  try {
+    db.prepare(`INSERT INTO paper_wagers(id,slate_key,season,week,nfl_date,strategy,created_at,capture_mode,stake_cents,theoretical_decimal,legs_json,ticket_json)
+      VALUES(7,'legacy',2026,3,'2026-09-21','Safer',1,'manual',1000,4,'[]','{}')`).run();
+    db.prepare("INSERT INTO paper_ticket_grades VALUES(7,'pending','[]',1,0)").run();
+    ensurePaperStake(db as never);
+    ensurePaperStake(db as never);
+    assert.deepEqual(db.prepare('SELECT id,sport,slate_key,ticket_json FROM paper_wagers').get(),{id:7,sport:'nfl',slate_key:'legacy',ticket_json:'{}'});
+    assert.equal((db.prepare('SELECT ticket_id FROM paper_ticket_grades').get() as {ticket_id:number}).ticket_id,7);
+  }finally{db.close();}
+});

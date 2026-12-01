@@ -1,10 +1,11 @@
 """Market explorer production routes/browser. All external odds are isolated synthetic contracts."""
-import os,json,time,signal,subprocess,tempfile,urllib.request,sqlite3,shutil,datetime
+import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
+from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3016'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_EXPANDED':'1','PARLAY_E2E_NULL_TEAMS':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':'--experimental-strip-types --import '+str(app/'tests/e2e/provider-loader.mjs')}
+env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_EXPANDED':'1','PARLAY_E2E_NULL_TEAMS':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3016'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
@@ -16,7 +17,7 @@ try:
   time.sleep(.1)
  else:raise AssertionError('Market fixture readiness timeout')
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=browser.new_page(viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   r=page.request.post(base+'/api/fanduel',data={'action':'refresh','testMode':True});assert r.ok,r.text()
   result=page.request.post(base+'/api/markets',data={'action':'analyze'}).json()
@@ -44,14 +45,14 @@ try:
   explorer.get_by_role('combobox',name='Market filter line',exact=True).select_option('');explorer.get_by_role('combobox',name='Market filter period',exact=True).select_option('q2');expect(explorer).to_contain_text('75+')
   # Screenshots are explicitly labeled synthetic, never represented as live sportsbook evidence.
   explorer.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED TEST FIXTURES — NOT LIVE FANDUEL MARKETS';el.prepend(p)}")
-  screenshots=app.parent/'docs/screenshots';screenshots.mkdir(parents=True,exist_ok=True)
+  screenshots=Path(os.environ.get('PARLAY_E2E_SCREENSHOTS_DIR',app.parent/'docs/screenshots'));screenshots.mkdir(parents=True,exist_ok=True)
   for width,height,label in [(800,1280,'tablet'),(412,915,'phone')]:
    page.set_viewport_size({'width':width,'height':height});explorer.scroll_into_view_if_needed();assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth');page.screenshot(path=str(screenshots/f'market-explorer-{label}.png'))
   card=explorer.get_by_role('article').first
   card.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED TEST FIXTURE — NOT LIVE ODDS';el.prepend(p)}")
   card.screenshot(path=str(screenshots/'explorer-verified-player.png'))
   page.reload(wait_until='networkidle');again=page.request.post(base+'/api/markets',data={'action':'analyze'}).json();assert any(r['source']=='manual' and r['period']=='q2' and r['line']==75 for r in again['rows'])
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();cached=json.loads(value);old=datetime.datetime.fromtimestamp(time.time()-10800,datetime.timezone.utc).isoformat()
    for prop in cached['props']:prop['record']['observed_at']=old;prop['meta']['asOf']=old;prop['meta']['observedAt']=old
    db.execute('UPDATE cache SET value=? WHERE key=?',(json.dumps(cached),key))
@@ -64,12 +65,12 @@ try:
   assert next(s for s in blocked['summary']['stages'] if s['stage']=='freshness')['passingProps']==0
   assert any(r['roster']['verified'] and r['audit']['reportedTeam'] is None for r in blocked['rows'] if r['source']=='independent-api')
   assert len(Path(folder+'/calls').read_text().splitlines())==2,'No odds requests after original shared board'
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    assert db.execute('SELECT COUNT(*) FROM discovered_manual_props').fetchone()[0]==1
    assert db.execute('SELECT COUNT(*) FROM saved_tickets').fetchone()[0]==0
    assert db.execute('SELECT COUNT(*) FROM forecast_snapshots').fetchone()[0]==0
   assert not errors,errors;browser.close()
  print('PASS: expanded cached inventory, threshold/unknown/missing-analysis handling, two distinct six-leg and Q1 research options, seven filters, manual period/threshold entry and reload persistence, mismatch rejection, zero extra odds calls, phone/tablet screenshots and layouts. Synthetic external contracts only.')
 finally:
- if child and child.poll() is None:child.send_signal(signal.SIGTERM);child.wait(timeout=10)
+ if child and child.poll() is None:stop_fixture_process(child)
  log.close();shutil.rmtree(folder)

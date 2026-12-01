@@ -1,10 +1,11 @@
 """Issue 26 production/browser regression, isolated synthetic external sources; no real credits."""
-import os,json,time,signal,subprocess,tempfile,urllib.request,sqlite3,shutil
+import os,json,time,signal,subprocess,tempfile,urllib.request,shutil
+from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3018';calls=Path(folder+'/calls')
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_MULTI':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':'--experimental-strip-types --import '+str(app/'tests/e2e/provider-loader.mjs')}
+env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_MULTI':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage(provider):return sum(json.loads(line)['provider']==provider for line in calls.read_text().splitlines()) if calls.exists() else 0
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3018'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
@@ -17,7 +18,7 @@ try:
   time.sleep(.1)
  else:raise AssertionError('Multi-provider readiness timeout')
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=browser.new_page(viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
   expect(q.get_by_role('button',name='Refresh only fanduelapi',exact=True)).to_be_enabled();assert usage('fanduel')==0 and usage('odds-api')==0
@@ -35,7 +36,7 @@ try:
   q.get_by_role('combobox',name='Four-option mode',exact=True).select_option('Q1')
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as quarter:q.get_by_role('button',name='Generate four options from independent caches',exact=True).click()
   triples=quarter.value.json();assert len([s for s in triples['options'] if s['ticket']])==4;assert all(l['gameId']=='2026_10_BUF_MIN' and l['quoteEvidence']['period']=='Q1' for s in triples['options'] for l in s['ticket']['legs'])
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key=db.execute("SELECT key FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone()[0];at=int(time.time()*1000)+1000
    db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key.replace(':board:',':failure:'),json.dumps({'at':at,'status':429,'kind':'quota'}),at));db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key.replace(':board:',':cooldown:'),json.dumps({'until':at+3600000,'status':429,'kind':'quota'}),at))
   recovery=page.request.post(base+'/api/research-options',data={'action':'refresh-provider','provider':'fanduelapi','period':'FULL','game':'ALL','testMode':True});assert recovery.status==207;independent=recovery.json();assert independent['refreshFailure']['httpStatus']==429;assert independent['quotes'] and all(x['provider']=='odds-api' for x in independent['quotes']);assert any(s['ticket'] for s in independent['options'])
@@ -44,11 +45,11 @@ try:
   page.reload(wait_until='networkidle');assert page.request.get(base+'/api/saved').json()[0]['legs_json']==original
   q=page.get_by_role('region',name='Four-option multi-provider research',exact=True);q.get_by_role('button',name='Generate four options from independent caches',exact=True).click();expect(q.get_by_role('article',name='Safer research option',exact=True)).to_be_visible(timeout=30000)
   q.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED MULTI-PROVIDER FIXTURES — NOT LIVE ODDS';el.prepend(p)}")
-  images=app.parent/'docs/screenshots';images.mkdir(parents=True,exist_ok=True)
+  images=Path(os.environ.get('PARLAY_E2E_SCREENSHOTS_DIR',app.parent/'docs/screenshots'));images.mkdir(parents=True,exist_ok=True)
   for width,height,label in [(800,1280,'tablet'),(412,915,'phone')]:
    page.set_viewport_size({'width':width,'height':height});q.scroll_into_view_if_needed();assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth');page.screenshot(path=str(images/f'multi-provider-{label}.png'))
   assert not errors,errors;browser.close()
  print('PASS: independent explicit provider refresh/caches, four distinct FULL/Q1 options, exact sources/alternates, single-game six-pick block, selected Q1 game, saved TEST MODE persistence, 207 isolated provider pause with healthy-source tickets and zero retries, unavailable optional adapters, phone/tablet. Synthetic contract fixtures only; no live coverage claimed.')
 finally:
- if child and child.poll() is None:child.send_signal(signal.SIGTERM);child.wait(timeout=10)
+ if child and child.poll() is None:stop_fixture_process(child)
  log.close();shutil.rmtree(folder)

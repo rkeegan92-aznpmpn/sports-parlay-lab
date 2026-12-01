@@ -44,7 +44,7 @@ export async function pick6Batch(db:Db,keys:ProviderKeys,target:BatchTarget,test
  progress({stage:'save',message:target==='paper'?'Capturing eligible virtual tickets atomically, with duplicate-wager checks…':'Saving eligible research tickets and pending grades, with duplicate-save checks…'});
  if(target==='paper'){
   const captured=await capturePaperSlate(db,slate,keys,f,clock(),'manual',undefined,async()=>({options}));notes.push(...captured.notes);
-  for(const slot of options){const rows=db.prepare('SELECT id,created_at,slate_key,ticket_json FROM paper_wagers WHERE strategy=? ORDER BY id').all(slot.label) as {id:number;created_at:number;slate_key:string;ticket_json:string}[];
+  for(const slot of options){const rows=db.prepare("SELECT id,created_at,slate_key,ticket_json FROM paper_wagers WHERE strategy=? AND sport='nfl' ORDER BY id").all(slot.label) as {id:number;created_at:number;slate_key:string;ticket_json:string}[];
    const stored=rows.find(r=>r.slate_key===slate.key)??rows.find(r=>slot.ticket&&fullSignature(JSON.parse(r.ticket_json))===fullSignature(slot.ticket));
    if(stored){records.push({strategy:slot.label,id:stored.id,created:captured.createdIds.includes(stored.id),capturedAt:stored.created_at});slot.ticket=JSON.parse(stored.ticket_json);slot.missing=[];}
   }

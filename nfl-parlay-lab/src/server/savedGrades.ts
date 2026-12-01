@@ -31,7 +31,7 @@ export function gradeArchiveLeg(leg:Candidate,capturedAt:number,gameId:string,ga
 /** Recheck partial tickets even after an early loss; never update their saved selections. */
 export async function gradeSavedTickets(db:Database.Database,f:typeof fetch=fetch,now=Date.now(),options:{store?:'paper';recheckFinalized?:boolean}={}) {
  const tickets=options.store==='paper'?'paper_wagers':'saved_tickets',gradesTable=options.store==='paper'?'paper_ticket_grades':'saved_ticket_grades',eventsTable=options.store==='paper'?'paper_grade_events':'saved_grade_events';
- const rows=db.prepare(`SELECT s.id,s.created_at,s.legs_json,g.legs_json AS previous_grades FROM ${tickets} s LEFT JOIN ${gradesTable} g ON g.ticket_id=s.id ${options.recheckFinalized?'':'WHERE g.ticket_id IS NULL OR g.finalized=0'}`).all() as {id:number;created_at:number;legs_json:string;previous_grades:string|null}[];
+ const rows=db.prepare(`SELECT s.id,s.created_at,s.legs_json,g.legs_json AS previous_grades FROM ${tickets} s LEFT JOIN ${gradesTable} g ON g.ticket_id=s.id WHERE ${options.store==='paper'?"s.sport='nfl'":'1=1'} ${options.recheckFinalized?'':'AND (g.ticket_id IS NULL OR g.finalized=0)'}`).all() as {id:number;created_at:number;legs_json:string;previous_grades:string|null}[];
  const pending=rows.flatMap(row=>{
   try{const legs=JSON.parse(row.legs_json) as Candidate[];if(!Array.isArray(legs)||legs.length!==6||legs.some(l=>!l||typeof l.name!=='string'))return [];
    let previous:LegGrade[]=[];try{const p=JSON.parse(row.previous_grades??'null');if(Array.isArray(p))previous=p;}catch{}
@@ -97,7 +97,7 @@ export async function gradeSavedTickets(db:Database.Database,f:typeof fetch=fetc
 }
 export function savedGrades(db:Database.Database,options:{store?:'paper'}={}) {
  const tickets=options.store==='paper'?'paper_wagers':'saved_tickets',gradesTable=options.store==='paper'?'paper_ticket_grades':'saved_ticket_grades';
- const rows=db.prepare(`SELECT g.ticket_id,g.status,g.legs_json,g.checked_at,g.finalized,s.legs_json AS selections_json FROM ${gradesTable} g LEFT JOIN ${tickets} s ON s.id=g.ticket_id`).all() as {ticket_id:number;status:string;legs_json:string;checked_at:number;finalized:number;selections_json:string|null}[];
+ const rows=db.prepare(`SELECT g.ticket_id,g.status,g.legs_json,g.checked_at,g.finalized,s.legs_json AS selections_json FROM ${gradesTable} g LEFT JOIN ${tickets} s ON s.id=g.ticket_id ${options.store==='paper'?"WHERE s.sport='nfl'":''}`).all() as {ticket_id:number;status:string;legs_json:string;checked_at:number;finalized:number;selections_json:string|null}[];
  return Object.fromEntries(rows.map(r=>{
   let legs:LegGrade[]=[],selections:Candidate[]=[];
   try{const parsed=JSON.parse(r.legs_json);if(Array.isArray(parsed))legs=parsed.filter(l=>l&&typeof l.player==='string'&&['settled','push','void','pending'].includes(l.status));}catch{}

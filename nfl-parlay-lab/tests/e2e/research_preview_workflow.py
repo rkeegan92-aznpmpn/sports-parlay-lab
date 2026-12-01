@@ -1,10 +1,11 @@
 """Issue #17: real production routes/storage/UI with synthetic provider contracts only."""
-import os,json,time,signal,subprocess,tempfile,urllib.request,sqlite3,shutil,datetime
+import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
+from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3015'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':'--experimental-strip-types --import '+str(app/'tests/e2e/provider-loader.mjs')}
+env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
 def start():
  global child
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3015'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
@@ -17,17 +18,17 @@ def start():
   time.sleep(.1)
  raise AssertionError('Preview server readiness timeout')
 def stop():
- if child and child.poll() is None:child.send_signal(signal.SIGTERM);child.wait(timeout=10)
+ if child and child.poll() is None:stop_fixture_process(child)
 def calls():return len(Path(folder+'/calls').read_text().splitlines())
 try:
  start()
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=browser.new_page(viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   fresh=page.request.post(base+'/api/fanduel',data={'action':'refresh','testMode':True}).json();assert len(fresh['tickets'])==2
   ticket=fresh['tickets'][0];assert page.request.post(base+'/api/saved',data={**ticket,'kind':'aggr'}).ok
   assert calls()==2
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    before=db.execute('SELECT * FROM saved_tickets ORDER BY id').fetchall();key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();board=json.loads(value)
    old=datetime.datetime.fromtimestamp(time.time()-10800,datetime.timezone.utc).isoformat()
    for prop in board['props']:
@@ -61,24 +62,24 @@ try:
   qcheck.locator('input[name="available"]').uncheck();qcheck.get_by_role('button',name='Save manual comparison / recheck',exact=True).click();expect(qcheck.get_by_role('status')).to_contain_text('UNAVAILABLE')
   for width,height in [(412,915),(800,1280)]:
    page.set_viewport_size({'width':width,'height':height});assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'),'Preview/manual controls overflow mobile/tablet'
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();original=value;partial=json.loads(value);partial['props']=[q for q in partial['props'] if q['record'].get('id')!='q1-2'];db.execute('UPDATE cache SET value=? WHERE key=?',(json.dumps(partial),key))
   quarter.get_by_role('button',name='Preview cached Q1 research (stale allowed)',exact=True).click()
   expect(quarter.get_by_role('region',name='Cached Q1 preview outcome',exact=True)).to_contain_text('0 of 2 research options')
   expect(qp).to_contain_text('have 2');expect(qp.get_by_role('article')).to_have_count(0)
-  with sqlite3.connect(folder+'/parlay.db') as db:db.execute('UPDATE cache SET value=? WHERE key=?',(original,key))
+  with fixture_db(folder+'/parlay.db') as db:db.execute('UPDATE cache SET value=? WHERE key=?',(original,key))
   bad_date=page.request.post(base+'/api/first-quarter',data={'action':'preview-fanduel','date':'invalid'});assert bad_date.status==400
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();db.execute('DELETE FROM cache WHERE key=?',(key,))
   quarter.get_by_role('button',name='Preview cached Q1 research (stale allowed)',exact=True).click()
   expect(quarter.get_by_role('alert')).to_contain_text('No readable cached FanDuel board')
-  with sqlite3.connect(folder+'/parlay.db') as db:db.execute('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key,value,int(time.time()*1000)))
+  with fixture_db(folder+'/parlay.db') as db:db.execute('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key,value,int(time.time()*1000)))
   target=stale['preview']['options'][0]['legs'][0];bad=page.request.post(base+'/api/quote-comparisons',data={'target':{**target,'market':'player_receptions'},'observation':{}});assert bad.status==400
   assert calls()==2,'Preview, failed strict generation, missing cache and manual verification must not request odds'
   assert not errors,errors;browser.close()
  stop();start()
  with urllib.request.urlopen(base+'/api/quote-comparisons') as r:assert len(json.load(r)['checks'])==4
- with sqlite3.connect(folder+'/parlay.db') as db:
+ with fixture_db(folder+'/parlay.db') as db:
   assert db.execute('SELECT * FROM saved_tickets ORDER BY id').fetchall()==before
   assert db.execute('SELECT COUNT(*) FROM forecast_snapshots').fetchone()[0]==0
  print('PASS: Sunday-only six-leg/Q1 stale previews from unchanged cached evidence, strict fresh mode blocked, grouped reasons, manual exact-match/changed/unavailable checks, reload/server-restart persistence, no odds requests beyond initial board, no forecast/saved-ticket mutation, phone/tablet layouts. Isolated synthetic provider contracts; not live sportsbook validation.')

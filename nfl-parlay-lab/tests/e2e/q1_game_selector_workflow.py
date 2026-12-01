@@ -1,10 +1,11 @@
 """Q1 schedule-first selection and matching: production app, synthetic external sources, no real credentials."""
-import os,json,time,signal,subprocess,tempfile,urllib.request,sqlite3,shutil,datetime
+import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
+from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3017';calls=Path(folder+'/calls')
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_GAME_MATRIX':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':'--experimental-strip-types --import '+str(app/'tests/e2e/provider-loader.mjs')}
+env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_GAME_MATRIX':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage():return len(calls.read_text().splitlines()) if calls.exists() else 0
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3017'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
@@ -17,7 +18,7 @@ try:
   time.sleep(.1)
  else:raise AssertionError('Selector server readiness timeout')
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=browser.new_page(viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
   game=q.get_by_role('combobox',name='Q1 game',exact=True);scope=q.get_by_role('combobox',name='Q1 slate',exact=True)
@@ -35,7 +36,7 @@ try:
    with page.expect_response(lambda r:'/api/first-quarter?' in r.url and 'provider=fanduel' in r.url) as generated:q.get_by_role('button',name='Generate 1Q Tickets from cache',exact=True).click()
    body=generated.value.json();assert generated.value.ok,body;assert body['diagnostics']['requestedDate']=='ALL';assert body['diagnostics']['selectedGameId']==id
    assert all(l['gameId']==id for kind in ['best','aggressive'] for l in body[kind]['options'][0]['legs'])
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key.replace(':board:',':failure:'),json.dumps({'at':int(time.time()*1000),'status':429,'kind':'quota'}),int(time.time()*1000)))
    db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(key.replace(':board:',':cooldown:'),json.dumps({'until':int(time.time()*1000)+3600000,'status':429,'kind':'quota'}),int(time.time()*1000)))
   q.get_by_role('button',name='Generate 1Q Tickets from cache',exact=True).click();expect(q.get_by_role('alert')).to_contain_text('newer provider failure')
@@ -47,14 +48,14 @@ try:
   expect(game.locator('option')).to_have_count(6);q.get_by_role('button',name='Reload free NFL game list',exact=True).click();expect(game).to_be_enabled();expect(game.locator('option')).to_have_count(6)
   unknown=page.request.post(base+'/api/first-quarter',data={'action':'preview-fanduel','game':'missing-game','date':'ALL'}).json();assert unknown['preview']['options']==[]
   q.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED SCHEDULE/ODDS FIXTURES — NOT LIVE MARKETS';el.prepend(p)}")
-  images=app.parent/'docs/screenshots';images.mkdir(parents=True,exist_ok=True)
+  images=Path(os.environ.get('PARLAY_E2E_SCREENSHOTS_DIR',app.parent/'docs/screenshots'));images.mkdir(parents=True,exist_ok=True)
   for width,height,label in [(800,1280,'tablet'),(412,915,'phone')]:
    page.set_viewport_size({'width':width,'height':height});q.scroll_into_view_if_needed();assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth');page.screenshot(path=str(images/f'q1-game-selector-{label}.png'))
   assert usage()==2,'Catalog, generation, preview, failure handling and reload must not request paid odds'
   assert not errors,errors;browser.close()
- with sqlite3.connect(folder+'/parlay.db') as db:
+ with fixture_db(folder+'/parlay.db') as db:
   assert db.execute('SELECT COUNT(*) FROM saved_tickets').fetchone()[0]==0;assert db.execute('SELECT COUNT(*) FROM forecast_snapshots').fetchone()[0]==0
  print('PASS: schedule catalog before price acquisition; Thursday/Saturday/Sunday/Monday options; all vs Sunday scope; selected-game generation/preview isolation; aliases/numeric/namespaced event IDs; quota pause/reset diagnostics with disabled refresh and zero retries; provider-failed non-actionable previews; preserved selectors; no extra paid requests or record writes; Phoenix phone/tablet layouts.')
 finally:
- if child and child.poll() is None:child.send_signal(signal.SIGTERM);child.wait(timeout=10)
+ if child and child.poll() is None:stop_fixture_process(child)
  log.close();shutil.rmtree(folder)

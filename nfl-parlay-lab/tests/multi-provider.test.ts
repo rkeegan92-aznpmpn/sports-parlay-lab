@@ -5,7 +5,7 @@ import {SCHEMA} from '../src/server/db.ts';
 import {refreshOddsSnapshot,multiResearch,multiProviderStatus,providerCapabilities} from '../src/server/multiProvider.ts';
 import {refreshBoard} from '../src/server/fanduelRest.ts';
 import {conservativeContracts,type NormalizedQuote} from '../src/lib/normalizedOdds.ts';
-import {fourFullOptions,fourQuarterOptions,fullSignature} from '../src/lib/fourOptions.ts';
+import {fourFullOptions,fourQuarterOptions,fullPickKey,fullSignature} from '../src/lib/fourOptions.ts';
 import {validateLegs} from '../src/lib/optimizer.ts';
 import {saveTicket,listSavedTickets} from '../src/server/savedTickets.ts';
 import {fetcher,NOW,players,kickoff} from './manualFixtures.ts';
@@ -71,9 +71,11 @@ test('sufficient actual fixture alternatives produce four distinct ranked FULL a
   }return Response.json(body);};
   await refreshBoard(db,fd,alternatives,NOW);
   const full=await multiResearch(db,{'fanduelapi':fd,'odds-api':''},'FULL','ALL',free,NOW);const tickets=full.options.flatMap(s=>s.ticket?[s.ticket as any]:[]);assert.equal(tickets.length,4);assert.equal(new Set(tickets.map(fullSignature)).size,4);
+  assert.equal(new Set(tickets.flatMap(t=>t.legs.map(fullPickKey))).size,24);
   for(const t of tickets){assert.deepEqual(validateLegs(t.legs),[]);assert.ok(t.legs.every((l:any)=>full.quotes.some(q=>q.id===l.quoteEvidence.id&&q.american===l.odds&&q.line===l.line)));}
   assert.ok(tickets.some(t=>t.legs.some((l:any)=>l.market.endsWith('_alternate'))));assert.ok(tickets[3].decimal>tickets[2].decimal);
   const quarter=await multiResearch(db,{'fanduelapi':fd,'odds-api':''},'Q1','2026_10_BUF_MIN',free,NOW);const triples=quarter.options.flatMap(s=>s.ticket?[s.ticket as any]:[]);assert.equal(triples.length,4);assert.equal(new Set(triples.map(t=>t.legs.map((l:any)=>[l.gameId,l.player,l.market,l.side,l.line].join(':')).sort().join('|'))).size,4);
+  assert.equal(new Set(triples.flatMap(t=>t.legs.map((l:any)=>JSON.stringify([l.gameId,l.espnPlayerId,l.market,l.side,l.line])))).size,12);
   for(const t of triples){assert.equal(t.legs.length,3);assert.equal(new Set(t.legs.map((l:any)=>l.espnPlayerId)).size,3);assert.ok(t.legs.every((l:any)=>l.gameId==='2026_10_BUF_MIN'&&l.quoteEvidence.period==='Q1'));}
  }finally{db.close();}
 });

@@ -1,0 +1,144 @@
+import type Database from 'better-sqlite3';
+import { SPORT_FEEDS, type FeedSport, type Pick } from '../lib/sports/slate.ts';
+import { contractHit, contractPush } from '../lib/propMarkets.ts';
+import { paperPayout } from '../lib/paper.ts';
+import type { LegGrade } from './savedGrades.ts';
+import { PROPLINE_BASE } from './propline.ts';
+
+export type PaperSport = Exclude<FeedSport, 'NFL'>;
+export const isPaperSport = (value: unknown): value is PaperSport => value === 'NBA' || value === 'MLB' || value === 'MMA';
+const statKeys: Record<string, string> = {
+  player_points:'points', player_rebounds:'rebounds', player_assists:'assists', player_threes:'threes',
+  batter_hits:'hits', batter_total_bases:'total_bases', batter_home_runs:'home_runs', pitcher_strikeouts:'strikeouts',
+};
+const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {};
+const name = (value: unknown) => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'') : '';
+const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const rulesVersion = 'paper-propline-fullgame-v1';
+
+export function pendingSportsGrade(leg: Pick): LegGrade {
+  return {rulesVersion, player:leg.player || leg.matchup, market:leg.market, side:leg.side, line:leg.line, status:'pending', hit:null, actual:null, reason:'awaiting-final-result'};
+}
+
+export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown): LegGrade {
+  const pending = pendingSportsGrade(leg);
+  const result = object(body);
+  if (String(result.id) !== leg.event || result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key) ||
+      name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away) ||
+      typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return pending;
+  const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff};
+  if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
+  if (result.status !== 'final') return pending;
+  const stats = Array.isArray(result.stats) ? result.stats.map(object) : [];
+  const stat = (key: string, matches: (row: Record<string, unknown>) => boolean): number | null => {
+    const rows = stats.filter(row => row.stat_type === key && matches(row));
+    return rows.length === 1 && number(rows[0].stat_value) ? rows[0].stat_value : null;
+  };
+  let actual: number | null = null;
+  if (leg.market === 'h2h') {
+    if (sport === 'MMA') {
+      const fighters = stats.filter(row => row.stat_type === 'fight_winner' && [name(leg.home),name(leg.away)].includes(name(row.player_name)));
+      const winners = fighters.filter(row => row.stat_value === 1);
+      if (winners.length === 1) actual = Number(name(winners[0].player_name) === name(leg.side));
+    } else if (number(result.home_score) && number(result.away_score) && result.home_score !== result.away_score) {
+      actual = Number(leg.side === (result.home_score > result.away_score ? leg.home : leg.away));
+    }
+  } else if (leg.market === 'total_rounds' && sport === 'MMA') {
+    // PropLine can include the elapsed fraction of the final round. A whole-round count
+    // without a distance result only proves a bound for a finish in the next round.
+    const completed = stat('completed_rounds', row => !row.player_name);
+    const distance = stat('went_distance', row => !row.player_name);
+    if (completed !== null && completed<=5 && leg.line !== null &&
+        (!Number.isInteger(completed) || distance === 1 || leg.line < completed || leg.line > completed + 1)) actual = completed;
+  } else if (Object.hasOwn(statKeys, leg.market)) {
+    const matchingPlayer = (row: Record<string, unknown>) => name(row.player_name) === name(leg.player) && (!leg.playerId || row.player_id === leg.playerId);
+    actual = stat(statKeys[leg.market], matchingPlayer);
+    if (sport === 'NBA' && stat('minutes', matchingPlayer) === 0 && (actual === null || actual === 0)) {
+      return {...pending, ...proof, status:'void', reason:'verified-zero-minutes'};
+    }
+  }
+  if (actual === null) return pending;
+  if (leg.market !== 'h2h' && contractPush(actual,leg.side,leg.line)) return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
+  const hit = leg.market === 'h2h' ? actual === 1 : contractHit(actual,leg.side,leg.line);
+  return {...pending,...proof,status:'settled',actual,hit:hit?1:0,reason:'verified-final-result'};
+}
+
+export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: number) {
+  const valid = legs.length >= 4 && legs.length <= 8 && legs.length === grades.length && grades.every((grade,i) => {
+    const leg = legs[i], expected = pendingSportsGrade(leg);
+    if (!grade || grade.rulesVersion !== rulesVersion || grade.player !== expected.player || grade.market !== leg.market ||
+        grade.side !== leg.side || grade.line !== leg.line) return false;
+    if (grade.status === 'pending') return true;
+    if (grade.resultSource !== 'propline' || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
+    if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes'].includes(grade.reason ?? '');
+    if (!number(grade.actual)) return false;
+    if (grade.status === 'push') return leg.market !== 'h2h' && contractPush(grade.actual,leg.side,leg.line);
+    if (grade.status !== 'settled') return false;
+    if (leg.market === 'h2h') return (grade.actual === 0 || grade.actual === 1) && grade.actual === grade.hit;
+    return !contractPush(grade.actual,leg.side,leg.line) && Number(contractHit(grade.actual,leg.side,leg.line)) === grade.hit;
+  });
+  return valid ? paperPayout(legs,grades,stake) : {status:'pending' as const,returnCents:0,finalized:false};
+}
+
+export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, now: number, key = process.env.PROPLINE_API_KEY?.trim(), selectedSport?:PaperSport) {
+  const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,g.status,g.finalized,g.legs_json AS previous
+    FROM paper_wagers w JOIN paper_ticket_grades g ON w.id=g.ticket_id
+    WHERE w.sport IN ('nba','mlb','mma') AND (? IS NULL OR w.sport=?) AND (g.finalized=0 OR w.created_at>=?)`)
+    .all(selectedSport?.toLowerCase()??null,selectedSport?.toLowerCase()??null,selectedSport?0:now-7*86400000) as {
+      id:number; sport:string; legs_json:string; stake_cents:number; previous:string;
+    }[];
+  const results = new Map<string, unknown>();
+  const providerErrors = new Set<string>();
+  let checked = 0, paused = false;
+  for (const row of rows) {
+    const sport = row.sport.toUpperCase();
+    if (!isPaperSport(sport)) continue;
+    const legs = JSON.parse(row.legs_json) as Pick[];
+    if (!legs.some(leg => Date.parse(leg.kickoff) < now)) continue;
+    const previous = JSON.parse(row.previous) as LegGrade[];
+    const grades: LegGrade[] = [];
+    for (const [index,leg] of legs.entries()) {
+      if (!(Date.parse(leg.kickoff) < now) || !/^\d+$/.test(leg.event)) {
+        grades.push(previous[index] ?? pendingSportsGrade(leg));
+        continue;
+      }
+      const cacheKey = `sports-paper-stats:v1:${sport}:${leg.event}`;
+      if (!results.has(cacheKey)) {
+        const cached = db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
+        let result: unknown = cached ? JSON.parse(cached.value) : null;
+        const terminal=['final','cancelled'].includes(String(object(result).status));
+        const ttl=terminal&&!selectedSport ? 6*3600_000 : 15*60_000;
+        if (key && !paused && (!cached || now-cached.fetched_at >= ttl)) {
+          try {
+            const url = `${PROPLINE_BASE}/sports/${SPORT_FEEDS[sport].key}/events/${leg.event}/stats`;
+            const response = await f(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
+            if (response.status === 429 || response.status === 401 || response.status === 403) paused = true;
+            if (!response.ok && response.status !== 404) throw new Error('PropLine stats unavailable');
+            result = response.ok ? await response.json() : null;
+            if (JSON.stringify(result).includes(key)) throw new Error('Unsafe response');
+            db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at').run(cacheKey,JSON.stringify(result),now);
+          } catch {
+            paused = true;
+            result = cached ? JSON.parse(cached.value) : null;
+            providerErrors.add('PropLine box scores unavailable. Verified prior paper grades were retained.');
+          }
+        } else if (!key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
+        results.set(cacheKey,result);
+      }
+      const grade = gradeSportsLeg(leg,sport,results.get(cacheKey));
+      grades.push(grade.status==='pending' && previous[index]?.status!=='pending' ? previous[index] ?? grade : grade);
+    }
+    const outcome = sportsPaperReturn(legs,grades,row.stake_cents);
+    const state = {status:outcome.status, legs_json:JSON.stringify(grades), finalized:Number(outcome.finalized)};
+    db.transaction(()=>{
+      const latest = db.prepare('SELECT status,legs_json,finalized,checked_at FROM paper_ticket_grades WHERE ticket_id=?').get(row.id) as typeof state & {checked_at:number};
+      if (latest.checked_at>now || latest.legs_json!==row.previous) return;
+      if (latest.status!==state.status || latest.legs_json!==state.legs_json || latest.finalized!==state.finalized) {
+        db.prepare('INSERT INTO paper_grade_events(ticket_id,checked_at,previous_json,result_json) VALUES(?,?,?,?)').run(row.id,now,JSON.stringify(latest),JSON.stringify(state));
+      }
+      db.prepare('UPDATE paper_ticket_grades SET status=?,legs_json=?,finalized=?,checked_at=? WHERE ticket_id=?').run(state.status,state.legs_json,state.finalized,now,row.id);
+    }).immediate();
+    checked++;
+  }
+  return {checked,providerErrors:[...providerErrors]};
+}

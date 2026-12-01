@@ -59,8 +59,11 @@ test('partial multi-game results stay pending, verified early loss continues gra
  }finally{db.close();}
 });
 test('weekly/season/strategy metrics use original NFL slate, expose accessible colors and do not count pushes as losses',async()=>{
- const {db,ticket}=await setup(true);try{
-  const first=capturePaperTicket(db,slate,'Safer',ticket,'manual',NOW);putGrades(db,first.id,grades(ticket.legs));const second=capturePaperTicket(db,slate,'Long Shot',ticket,'manual',NOW);putGrades(db,second.id,grades(ticket.legs,'push'));
+ const {db,ticket,result}=await setup(true);try{
+  const first=capturePaperTicket(db,slate,'Safer',ticket,'manual',NOW);putGrades(db,first.id,grades(ticket.legs));
+  assert.throws(()=>capturePaperTicket(db,slate,'Long Shot',ticket,'manual',NOW),/pick is already/);
+  const longShot=result.options.find(s=>s.label==='Long Shot')!.ticket!;
+  const second=capturePaperTicket(db,slate,'Long Shot',longShot,'manual',NOW);putGrades(db,second.id,grades(longShot.legs,'push'));
   const d=paperDashboard(db);assert.equal(d.weekly[0].key,'2026 week 10');assert.equal(d.seasons[0].key,'2026');assert.equal(d.summary.pushes,1);assert.equal(d.summary.losses,0);assert.equal(d.strategies.find(s=>s.strategy==='Long Shot')!.profitCents,0);assert.equal(d.summary.legAccuracy,1);assert.equal(d.summary.ticketAccuracy,1);const filtered=paperDashboard(db,NOW,{strategy:'Long Shot'});assert.equal(filtered.wagers.length,1);assert.equal(filtered.wagers[0].strategy,'Long Shot');assert.equal(filtered.availableCents,d.availableCents);assert.equal(paperDashboard(db,NOW,{before:second.id}).wagers[0].id,first.id);
   assert.deepEqual(['win','loss','pending','push','void'].map(paperColor),['green','red','yellow','gray','gray']);assert.equal(paperLabel('push-adjusted-win'),'Win (push/void adjusted)');
  }finally{db.close();}
