@@ -16,7 +16,7 @@ if(!python){
   process.exit(1);
 }
 const [exe,...args]=python;
-const workflows=['security','manual','grading','fanduel','first_quarter','research_preview','market_explorer','q1_game_selector','multi_provider','propline','paper','one_touch'];
+const workflows=['security','sports_workspace','manual','grading','fanduel','first_quarter','research_preview','market_explorer','q1_game_selector','multi_provider','propline','paper','one_touch'];
 const screenshotDir=process.env.PARLAY_E2E_SCREENSHOTS_DIR || mkdtempSync(join(tmpdir(),'parlay-e2e-screenshots-'));
 const env={...process.env,ODDS_API_KEY:'',PROPLINE_API_KEY:'',FANDUEL_API_KEY:'',PYTHONDONTWRITEBYTECODE:'1',PARLAY_E2E_SCREENSHOTS_DIR:screenshotDir};
 for(const workflow of workflows){
