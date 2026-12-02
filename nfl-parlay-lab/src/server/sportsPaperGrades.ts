@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 import type Database from 'better-sqlite3';
 import { SPORT_FEEDS, type FeedSport, type Pick, type Book } from '../lib/sports/slate.ts';
 import { contractHit, contractPush } from '../lib/propMarkets.ts';
@@ -148,7 +149,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         if (key && !paused && (!cached || now-cached.fetched_at >= ttl)) {
           try {
             const url = `${PROPLINE_BASE}/sports/${SPORT_FEEDS[sport].key}/events/${leg.event}/stats`;
-            const response = await f(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
+            const response = await meteredFetch(db,'propline',key,f,()=>now)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
             if (response.status === 429 || response.status === 401 || response.status === 403) paused = true;
             if (!response.ok && response.status !== 404) throw new Error('PropLine stats unavailable');
             result = response.ok ? await response.json() : null;

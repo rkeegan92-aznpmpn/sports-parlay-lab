@@ -1,19 +1,19 @@
 """One-touch live save + virtual capture, real production routes/storage; synthetic external odds/stats and isolated test clock only."""
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-one-touch-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3021';calls=Path(folder+'/calls')
 ko=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=90)).replace(second=0,microsecond=0).isoformat()
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'','PROPLINE_API_KEY':'propline_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_PROPLINE':'1','PARLAY_E2E_PAPER':'1','PARLAY_E2E_BATCH_DELAY':'1','PARLAY_E2E_PAPER_KICKOFF':ko,'PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'','PROPLINE_API_KEY':'propline_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_PROPLINE':'1','PARLAY_E2E_PAPER':'1','PARLAY_E2E_BATCH_DELAY':'1','PARLAY_E2E_PAPER_KICKOFF':ko,'PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage():return len(calls.read_text().splitlines()) if calls.exists() else 0
 def start():
  global child
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3021'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(200):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    return
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Paper server startup failed')
@@ -29,7 +29,7 @@ def cycle():
 try:
  start()
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=browser.new_page(viewport={'width':800,'height':1280},timezone_id='America/Denver');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Denver');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Live API workspace (requires credits)',exact=True).click();q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
   button=q.get_by_role('button',name='Generate & Save All 4 Pick 6 Tickets',exact=True);expect(button).to_be_enabled();assert usage()==0
   button.click();expect(q.get_by_role('status')).to_contain_text('Refreshing only PropLine');expect(button).to_be_disabled();expect(q.get_by_role('status')).to_contain_text('4 of 4 strategies saved',timeout=30000);assert usage()==1
@@ -70,8 +70,8 @@ try:
   assert not errors,errors;browser.close()
  # Restart proves both histories survive process exit; final fixtures verify unchanged grading pipeline.
  stop();env['PARLAY_E2E_PAPER_OFFSET']=str(8*3600000);env['PARLAY_E2E_FINAL']='1';start();cycle()
- with urllib.request.urlopen(base+'/api/paper') as r:data=json.load(r);assert len(data['wagers'])==4 and all(w['status']=='win' for w in data['wagers'])
- with urllib.request.urlopen(base+'/api/grades') as r:grades=json.load(r);assert len(grades)==4 and all(g['status']=='win' for g in grades.values())
+ with fixture_urlopen(base+'/api/paper') as r:data=json.load(r);assert len(data['wagers'])==4 and all(w['status']=='win' for w in data['wagers'])
+ with fixture_urlopen(base+'/api/grades') as r:grades=json.load(r);assert len(grades)==4 and all(g['status']=='win' for g in grades.values())
  assert usage()==1
  print('PASS: streamed one-touch progress; four live research saves plus four $10 paper captures from one shared PropLine fixture request, parallel/repeated-save protections, explicit failure/cooldown and tamper handling, labeled strategy history across reload/restart, verified final-fixture grading, Samsung-sized phone/tablet layouts. No real provider credentials, live coverage or sportsbook wagers claimed.')
 finally:

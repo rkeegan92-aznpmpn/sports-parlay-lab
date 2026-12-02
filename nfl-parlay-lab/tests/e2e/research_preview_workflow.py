@@ -1,17 +1,17 @@
 """Issue #17: real production routes/storage/UI with synthetic provider contracts only."""
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3015'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
 def start():
  global child
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3015'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    return
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Preview fixture server startup failed')
@@ -24,7 +24,7 @@ try:
  start()
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page=fixture_page(browser,viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   fresh=page.request.post(base+'/api/fanduel',data={'action':'refresh','testMode':True}).json();assert len(fresh['tickets'])==2
   ticket=fresh['tickets'][0];assert page.request.post(base+'/api/saved',data={**ticket,'kind':'aggr'}).ok
   assert calls()==2
@@ -78,7 +78,7 @@ try:
   assert calls()==2,'Preview, failed strict generation, missing cache and manual verification must not request odds'
   assert not errors,errors;browser.close()
  stop();start()
- with urllib.request.urlopen(base+'/api/quote-comparisons') as r:assert len(json.load(r)['checks'])==4
+ with fixture_urlopen(base+'/api/quote-comparisons') as r:assert len(json.load(r)['checks'])==4
  with fixture_db(folder+'/parlay.db') as db:
   assert db.execute('SELECT * FROM saved_tickets ORDER BY id').fetchall()==before
   assert db.execute('SELECT COUNT(*) FROM forecast_snapshots').fetchone()[0]==0

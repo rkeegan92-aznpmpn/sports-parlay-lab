@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 import { credentialFingerprint, liveCacheKey } from './credentials.ts';
 import { getDb } from './db.ts';
 import { Buffer } from 'node:buffer';
@@ -83,6 +84,16 @@ async function loadData(force = false): Promise<LoadResult> {
     throw new OddsApiError('ODDS_API_KEY is missing. Configure the existing private key in the app environment and restart the app. No live data or substitute picks were generated.', 401);
   }
   const db=getDb(), cooldownKey=`odds:cooldown:${credentialFingerprint(key)}`;
+  const ttl = Number(process.env.ODDS_CACHE_MIN ?? 30) * 60000, cacheKey = `${liveCacheKey(key)}:${MODEL_VERSION}`;
+  if(process.env.PARLAY_CACHE_ONLY==='1'){
+    const row=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
+    if(row&&now-row.fetched_at>=0&&now-row.fetched_at<ttl){
+      const cached=JSON.parse(row.value) as LoadResult;
+      if(cached.games.every(game=>Date.parse(game.kickoff)>now)&&cached.candidates.every(candidate=>
+        Date.parse(candidate.kickoff)>now&&now-Date.parse(candidate.oddsAt)>=0&&now-Date.parse(candidate.oddsAt)<=MAX_ODDS_AGE_MIN*60000))return cached;
+    }
+    throw new OddsApiError('No current cached live odds. Provider refresh is disabled in cache-only mode.',503);
+  }
   const cooldown=db.prepare('SELECT value FROM cache WHERE key=?').get(cooldownKey) as {value:string}|undefined;
   if(cooldown) {
     const saved=JSON.parse(cooldown.value) as {until:number;status:number;code?:string};
@@ -95,9 +106,9 @@ async function loadData(force = false): Promise<LoadResult> {
     if([401,403,429].includes(error.status)) db.prepare('INSERT OR REPLACE INTO cache (key,value,fetched_at) VALUES (?,?,?)').run(cooldownKey,JSON.stringify({until:now+(error.retryAfterMs??60_000),status:error.status,code:error.code}),now);
   };
   let schedule;
-  try {schedule=await fetchEvents(key);} catch(error) {if(error instanceof OddsApiError) remember(error);throw error;}
+  const paid=meteredFetch(db,'odds',key);
+  try {schedule=await fetchEvents(key,paid);} catch(error) {if(error instanceof OddsApiError) remember(error);throw error;}
   const selected = selectSchedule(schedule.events, undefined, now);
-  const ttl = Number(process.env.ODDS_CACHE_MIN ?? 30) * 60000, cacheKey = `${liveCacheKey(key)}:${MODEL_VERSION}`;
   if (!force) {
     const row = db.prepare('SELECT value, fetched_at FROM cache WHERE key = ?').get(cacheKey) as { value: string; fetched_at: number } | undefined;
     if (row && now - row.fetched_at < ttl && canReuseLiveCache(JSON.parse(row.value) as LoadResult, selected.events, now)) {
@@ -152,7 +163,7 @@ async function loadData(force = false): Promise<LoadResult> {
       return r;
     }
   }
-  const r = await loadLive({ key, date: 'ALL' }, now, cachedProviderFetch(db), schedule);
+  const r = await loadLive({ key, date: 'ALL' }, now, cachedProviderFetch(db,(input,init)=>new URL(String(input)).hostname==='api.the-odds-api.com'?paid(input,init):fetch(input,init)), schedule);
   const failure=r.games.find(g=>g.status==='error' && g.providerHttpStatus && [401,403,429].includes(g.providerHttpStatus));
   if(failure) {const error=new OddsApiError('Event player-prop request failed',failure.providerHttpStatus!);error.code=failure.providerErrorCode;error.retryAfterMs=failure.providerRetryAfterMs;remember(error);}
   if(!r.games.some(g=>g.status==='error'))db.prepare('DELETE FROM cache WHERE key=?').run(cooldownKey);

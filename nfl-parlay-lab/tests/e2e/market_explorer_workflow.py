@@ -1,16 +1,16 @@
 """Market explorer production routes/browser. All external odds are isolated synthetic contracts."""
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3016'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_EXPANDED':'1','PARLAY_E2E_NULL_TEAMS':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_SUNDAY':'1','PARLAY_E2E_EXPANDED':'1','PARLAY_E2E_NULL_TEAMS':'1','PARLAY_E2E_CALL_LOG':folder+'/calls','NODE_OPTIONS':fixture_node_options(app)}
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3016'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    break
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Market fixture server failed')
@@ -18,7 +18,7 @@ try:
  else:raise AssertionError('Market fixture readiness timeout')
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page=fixture_page(browser,viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   r=page.request.post(base+'/api/fanduel',data={'action':'refresh','testMode':True});assert r.ok,r.text()
   result=page.request.post(base+'/api/markets',data={'action':'analyze'}).json()
   assert any(r['line']==25 and r['side']=='AtLeast' and r['odds']==-110 for r in result['rows'])

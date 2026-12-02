@@ -2,18 +2,18 @@
 Not proof of authenticated live provider access. Never uses a real credential or user DB.
 """
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3013'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','NODE_OPTIONS':fixture_node_options(app)}
 def start():
  global child
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3013'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    return
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Fixture production server failed; inspect local test log')
@@ -25,7 +25,7 @@ try:
  start()
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page=fixture_page(browser,viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
   with fixture_db(folder+'/parlay.db') as db:assert db.execute("SELECT COUNT(*) FROM cache WHERE key LIKE 'fanduel-rest:%'").fetchone()[0]==0,'Page loads must not consume REST quota'
   panel.get_by_role('combobox',name='Full-game slate',exact=True).select_option('all')
@@ -59,7 +59,7 @@ try:
  stop();env['PARLAY_E2E_FANDUEL_FAIL']='1';start()
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':800,'height':1280});page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
+  page=fixture_page(browser,viewport={'width':800,'height':1280});page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
   panel.get_by_role('button',name='Fetch NFL events and props',exact=True).click();expect(panel.get_by_role('alert')).to_contain_text('monthly quota exhausted')
   assert 'sensitive-provider-message' not in page.content()
   panel.get_by_role('button',name='Generate Two Aggressive Options from cache',exact=True).click();expect(panel.get_by_role('alert')).to_contain_text('newer provider failure')

@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 import {refreshPropLine,cachedPropLine,propLineStatus,propLineEvidence,type PropLineRow} from './propline.ts';
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
@@ -51,14 +52,15 @@ export async function refreshOddsSnapshot(db:Db,key:string,period:Period,game:st
  const pause=json<{until:number;status:number}>(db,pauseKey(key));if(pause&&pause.until>now)throw new OddsApiError('Odds API is paused until '+new Date(pause.until).toISOString()+'. No request made.',pause.status);
  const cacheKey=snapshotKey(key,period,game),old=json<Snapshot>(db,cacheKey),failed=json<{at:number}>(db,failureKey(key,period));
  if(old&&now-old.at>=0&&now-old.at<300000&&(!failed||failed.at<old.at))return old;
+ if(process.env.PARLAY_CACHE_ONLY==='1')throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
  let flight=pending.get(db);if(!flight){flight=new Map();pending.set(db,flight);}if(flight.has(cacheKey))return flight.get(cacheKey)!;
  const work=(async()=>{let attempted=false;try{
   const games=await freeSchedule(free,now),selected=games.filter(g=>game==='ALL'||g.id===game);
   if(!selected.length)throw new OddsApiError('No verified upcoming games match the selection. No odds request made.',409);
-  attempted=true;const schedule=await fetchEvents(key,paid),mapping=matchNflEvents(schedule.events.map(e=>({id:e.id,home_team:e.home_team,away_team:e.away_team,starts_at:e.commence_time})),selected);
+  const budgeted=meteredFetch(db,'odds',key,paid,()=>now);attempted=true;const schedule=await fetchEvents(key,budgeted),mapping=matchNflEvents(schedule.events.map(e=>({id:e.id,home_team:e.home_team,away_team:e.away_team,starts_at:e.commence_time})),selected);
   const events=schedule.events.filter(e=>mapping.events.has(e.id)).slice(0,4),rows:Snapshot['rows']={},coverage:Snapshot['coverage']={};
   for(const event of events){
-   const verifiedPaid:typeof fetch=async(input,init)=>{const response=await paid(input,init);if(response.ok){const body=await response.clone().json().catch(()=>null) as Record<string,unknown>|null;
+   const verifiedPaid:typeof fetch=async(input,init)=>{const response=await budgeted(input,init);if(response.ok){const body=await response.clone().json().catch(()=>null) as Record<string,unknown>|null;
     if(body&&((body.id!=null&&body.id!==event.id)||(body.commence_time!=null&&(!providerTimestamp(body.commence_time)||Math.abs(Date.parse(providerTimestamp(body.commence_time)!)-Date.parse(event.commence_time))>60000))||(body.home_team!=null&&nflTeam(body.home_team)!==nflTeam(event.home_team))||(body.away_team!=null&&nflTeam(body.away_team)!==nflTeam(event.away_team))))throw new OddsApiError('Provider odds response contradicts the verified requested event; prices withheld.',503);
     if(body&&Array.isArray(body.bookmakers)){
      const open=(x:Record<string,unknown>)=>x.suspended!==true&&x.active!==false&&[x.status,x.market_status].every(v=>v==null||typeof v==='string'&&['open','active'].includes(v.toLowerCase()));

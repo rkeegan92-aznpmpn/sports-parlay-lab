@@ -16,7 +16,7 @@ export async function previewState(port = 3000) {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(10000) });
     const health = await response.json();
-    if (response.ok && health.database === 'ready' && typeof health.oddsApiKeyConfigured === 'boolean') return 'ready';
+    if (response.ok && health.database === 'ready' && (health.service === 'sports-parlay-lab' || typeof health.oddsApiKeyConfigured === 'boolean')) return 'ready';
   } catch { /* An occupied or unhealthy port must not spawn a second server. */ }
   return 'occupied-or-unhealthy';
 }

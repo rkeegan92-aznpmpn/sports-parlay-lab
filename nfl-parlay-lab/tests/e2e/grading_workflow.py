@@ -2,12 +2,12 @@
 All source data and seeded contracts are explicit isolated fixtures, not genuine FanDuel prices.
 """
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-grading-');log=open(folder+'/server.log','w');child=None
 base='http://127.0.0.1:3013'
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','COLLECTOR_ENABLED':'1','COLLECTOR_MODE':'settle-only','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FINAL':'1','NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','COLLECTOR_ENABLED':'1','COLLECTOR_MODE':'settle-only','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FINAL':'1','NODE_OPTIONS':fixture_node_options(app)}
 now=datetime.datetime.now(datetime.timezone.utc);day=(now-datetime.timedelta(days=7)).date().isoformat();ko=day+'T18:00:00Z';capture=int((datetime.datetime.fromisoformat(day+'T00:00:00+00:00')-datetime.timedelta(days=1)).timestamp()*1000)
 players=[('QB One','QB','BUF','MIN','player_pass_yds','2026_10_BUF_MIN'),('RB One','RB','BUF','MIN','player_rush_yds','2026_10_BUF_MIN'),('WR One','WR','MIN','BUF','player_reception_yds','2026_10_BUF_MIN'),('RB Two','RB','SEA','LA','player_rush_yds','2026_10_LA_SEA'),('WR Two','WR','LA','SEA','player_reception_yds','2026_10_LA_SEA'),('TE One','TE','SEA','LA','player_reception_yds','2026_10_LA_SEA')]
 legs=[dict(name=n,pos=p,team=t,opp=o,market=m,gameId=g,resultGameId=g,historyPlayerId='id-'+n,historySource='nflverse',source='manual',side='Over',line=50.5,odds=-110,kickoff=ko,oddsAt=day+'T00:00:00Z',id='fixture-'+str(i)) for i,(n,p,t,o,m,g) in enumerate(players)]
@@ -22,7 +22,7 @@ try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3013'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(200):
   try:
-   with urllib.request.urlopen(base+'/api/grades',timeout=2) as r:grades=json.load(r)
+   with fixture_urlopen(base+'/api/grades',timeout=2) as r:grades=json.load(r)
    if all(str(i) in grades for i in range(1,5)) and grades['1'].get('finalized') and grades['2'].get('finalized'):break
   except Exception:pass
   if child.poll() is not None:raise AssertionError(Path(folder+'/server.log').read_text())
@@ -34,7 +34,7 @@ try:
  assert all(isinstance(l['actual'],(int,float)) for l in grades['1']['legs'])
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':412,'height':915});page.goto(base)
+  page=fixture_page(browser,viewport={'width':412,'height':915});page.goto(base)
   completed=page.get_by_role('region',name='Completed Picks — Graded',exact=True)
   expect(completed.locator('details')).to_have_count(2)
   expect(page.get_by_role('region',name='Upcoming Picks — Pending',exact=True).locator('details')).to_have_count(2)

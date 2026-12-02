@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 // Independent server-only adapter. Official contract: https://api.prop-line.com/openapi.json
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
@@ -96,12 +97,13 @@ export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free
   }
   if(usable)return old;
  }}catch{/* Explicit request may recover an expired/failed cache; pause already enforced. */}
+ if(process.env.PARLAY_CACHE_ONLY==='1')throw new PropLineError('Provider refresh is disabled in cache-only mode.',503);
  let pending=inFlight.get(db);if(!pending){pending=new Map();inFlight.set(db,pending);}const name=cacheKey(key,p,game);if(pending.has(name))return pending.get(name)!;
  let attempted=false,calls=0;
  const get=async(path:string,params:Record<string,string>)=>{
   if(++calls>2)throw new PropLineError('PropLine two-request safety budget reached; no retry.',503);
   const url=new URL(PROPLINE_BASE+path);url.search=new URLSearchParams(params).toString();attempted=true;let r:Response;
-  try{r=await request(url.toString(),{headers:{'X-API-Key':key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new PropLineError('PropLine request failed or timed out. No replacement prices created.',503);}
+  try{r=await meteredFetch(db,'propline',key,request,()=>now)(url.toString(),{headers:{'X-API-Key':key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new PropLineError('PropLine request failed or timed out. No replacement prices created.',503);}
   const quota=usage(r.headers,now);put(db,`propline:usage:${id(key)}`,quota,now);
   if(!r.ok){const body=obj(await r.json().catch(()=>null)),detail=obj(body.detail),code=codes.includes(String(detail.error))?String(detail.error):undefined;
    const raw=r.headers.get('retry-after'),headerSeconds=int(raw),bodySeconds=typeof detail.retry_after_seconds==='number'&&Number.isSafeInteger(detail.retry_after_seconds)&&detail.retry_after_seconds>=0?detail.retry_after_seconds:null;

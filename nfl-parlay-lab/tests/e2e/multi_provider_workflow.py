@@ -1,17 +1,17 @@
 """Issue 26 production/browser regression, isolated synthetic external sources; no real credits."""
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3018';calls=Path(folder+'/calls')
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_MULTI':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_MULTI':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage(provider):return sum(json.loads(line)['provider']==provider for line in calls.read_text().splitlines()) if calls.exists() else 0
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3018'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    break
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Multi-provider startup failed')
@@ -19,7 +19,7 @@ try:
  else:raise AssertionError('Multi-provider readiness timeout')
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
   expect(q.get_by_role('button',name='Refresh only fanduelapi',exact=True)).to_be_enabled();assert usage('fanduel')==0 and usage('odds-api')==0
   q.get_by_role('checkbox').check()

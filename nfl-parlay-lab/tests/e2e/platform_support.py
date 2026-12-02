@@ -1,10 +1,24 @@
 """Test process and browser setup shared by the fixture workflows."""
 import os
+import base64
 from contextlib import closing, contextmanager
 from pathlib import Path
 import signal
 import sqlite3
 import subprocess
+import urllib.request
+
+
+FIXTURE_PASSWORD = 'simulated-browser-admin-password-only'
+FIXTURE_AUTH = 'Basic ' + base64.b64encode(('admin:' + FIXTURE_PASSWORD).encode()).decode()
+
+
+def fixture_page(browser, **options):
+    return browser.new_page(extra_http_headers={'Authorization': FIXTURE_AUTH, 'X-Parlay-Action': '1'}, **options)
+
+
+def fixture_urlopen(url, **options):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': FIXTURE_AUTH}), **options)
 
 
 def fixture_node_options(app):

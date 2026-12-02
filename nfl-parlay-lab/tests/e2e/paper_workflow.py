@@ -1,19 +1,19 @@
 """Issue 33: real production routes/collector/ledger; synthetic external odds/stats and isolated test clock only."""
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil,datetime
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-paper-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3020';calls=Path(folder+'/calls')
 ko=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=90)).replace(second=0,microsecond=0).isoformat()
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'','PROPLINE_API_KEY':'propline_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_PROPLINE':'1','PARLAY_E2E_PAPER':'1','PARLAY_E2E_PAPER_KICKOFF':ko,'PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','FANDUEL_API_KEY':'','PROPLINE_API_KEY':'propline_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_PROPLINE':'1','PARLAY_E2E_PAPER':'1','PARLAY_E2E_PAPER_KICKOFF':ko,'PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage():return len(calls.read_text().splitlines()) if calls.exists() else 0
 def start():
  global child
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3020'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(200):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    return
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Paper server startup failed')
@@ -29,7 +29,7 @@ def cycle():
 try:
  start()
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=browser.new_page(viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Paper Betting',exact=True).click();q=page.get_by_role('main',name='Paper Betting dashboard',exact=True)
   expect(q.get_by_role('region',name='Virtual bankroll',exact=True)).to_contain_text('$1,000.00');expect(q.get_by_role('region',name='Paper collection health',exact=True)).to_contain_text('No active collector heartbeat');assert usage()==0
   selector=q.get_by_role('combobox',name='Paper NFL slate',exact=True);expect(selector).to_have_value('ALL')

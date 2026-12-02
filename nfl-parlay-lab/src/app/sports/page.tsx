@@ -90,6 +90,7 @@ export default function SportsHome() {
     <main className="mx-auto max-w-4xl p-6 space-y-6">
       <header className="space-y-2">
         <h1 className="text-3xl font-bold">Sports Parlay Lab</h1>
+        <a href="/api/admin?next=sports" className="underline">Administrator sign-in</a>
       </header>
       <nav aria-label="Sports" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {sports.map((sport) => (

@@ -1,3 +1,4 @@
+import {meteredFetch} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import { PROPLINE_BASE } from '@/server/propline.ts';
@@ -19,7 +20,7 @@ async function refresh(sport: FeedSport, key: string, cacheKey: string): Promise
     const config = SPORT_FEEDS[sport];
     const url = new URL(`${PROPLINE_BASE}/sports/${config.key}/odds`);
     url.search = new URLSearchParams({ markets: config.markets, bookmakers: BOOKS.join(','), max_age: '1800' }).toString();
-    const response = await fetch(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
+    const response = await meteredFetch(getDb(),'propline',key)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
     if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
     const data: unknown = await response.json();
     if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new Error('Provider returned an invalid snapshot.');
@@ -53,7 +54,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const key = process.env.PROPLINE_API_KEY?.trim();
     let status = fresh ? 'cached' : snapshot ? 'stale' : key ? 'empty' : 'not_configured';
     let error: string | undefined;
-    if (refreshRequested && !fresh && key) {
+    if (refreshRequested && !fresh && process.env.PARLAY_CACHE_ONLY==='1') {
+      error='Provider refresh is disabled in cache-only mode.';
+    } else if (refreshRequested && !fresh && key) {
       try {
         snapshot = await refresh(sport, key, cacheKey);
         status = 'updated';

@@ -3,19 +3,19 @@ No ticket API response mocking; actual forms, matching, generation and storage r
 Run a separate real-provider smoke via npm run verify:free; fixtures do not prove live coverage.
 """
 import os,json,time,signal,subprocess,tempfile,urllib.request,shutil
-from platform_support import fixture_db, chromium_path, fixture_node_options, stop_fixture_process
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2]
 folder=tempfile.mkdtemp(prefix='parlay-e2e-')
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','NODE_OPTIONS':fixture_node_options(app)}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','NODE_OPTIONS':fixture_node_options(app)}
 port=3011;base=f'http://127.0.0.1:{port}'
 log=open(folder+'/server.log','w');child=None
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port',str(port)],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    break
   except Exception:
    if child.poll() is not None:raise AssertionError(Path(folder+'/server.log').read_text())
@@ -23,7 +23,7 @@ try:
  else:raise AssertionError('Application failed to start')
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page=fixture_page(browser,viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle')
   expect(page.get_by_role('heading',name='Manual FanDuel odds entry',exact=True)).to_be_visible()
   game=page.get_by_label('Manual game',exact=True)
@@ -82,7 +82,7 @@ try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port',str(port)],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(100):
   try:
-   with urllib.request.urlopen(base+'/api/saved',timeout=1) as response:assert len(json.load(response))==2
+   with fixture_urlopen(base+'/api/saved',timeout=1) as response:assert len(json.load(response))==2
    break
   except Exception:time.sleep(.1)
  else:raise AssertionError('Saved manual tickets did not survive app restart')
@@ -92,12 +92,12 @@ try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port',str(port)],cwd=app,env={**env,'PARLAY_E2E_FAIL_SCHEDULE':'1'},stdout=log,stderr=subprocess.STDOUT)
  for _ in range(100):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as response:assert json.load(response)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as response:assert json.load(response)['database']=='ready'
    break
   except Exception:time.sleep(.1)
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=browser.new_page();page.goto(base)
+  page=fixture_page(browser);page.goto(base)
   expect(page.get_by_role('alert').filter(has_text='Free provider data is unavailable')).to_be_visible(timeout=30000)
   expect(page.get_by_role('region',name='Research saved history',exact=True).locator('details')).to_have_count(2)
   browser.close()
