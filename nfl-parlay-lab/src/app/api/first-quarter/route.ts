@@ -1,3 +1,4 @@
+import {meteredFetch} from '@/server/providerQuota.ts';
 import {quarterGameCatalog} from '@/server/quarterGameCatalog.ts';
 import {nflTeam} from '@/server/nflEventMatching.ts';
 import {freeSchedule} from '@/server/freeResearch.ts';
@@ -62,7 +63,9 @@ export async function GET(request: Request) {
     });
   }
   try {
-    const schedule = await fetchEvents(key);
+    if(process.env.PARLAY_CACHE_ONLY==='1')throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
+    const paid=meteredFetch(getDb(),'odds',key);
+    const schedule = await fetchEvents(key,paid);
     const upcoming=schedule.events.filter(event=>Date.parse(event.commence_time)>Date.now());
     let events=upcoming.filter(event=>(game!=='ALL'||date==='ALL'||quarterDate(event.commence_time)===date)&&(game==='ALL'||game===event.id));
     if(game!=='ALL'&&!events.length){
@@ -85,7 +88,7 @@ export async function GET(request: Request) {
         continue;
       }
       try {
-        const result = await fetchFirstQuarterMarkets(key, event.id);
+        const result = await fetchFirstQuarterMarkets(key, event.id,paid);
         fetchTimes.push(Date.now());
         console.info('[first-quarter-market-diagnostics]', {
           eventId: event.id,

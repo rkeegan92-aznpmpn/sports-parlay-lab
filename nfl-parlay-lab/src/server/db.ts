@@ -39,6 +39,8 @@ const FORECAST_TABLE = `CREATE TABLE IF NOT EXISTS forecast_snapshots (
   UNIQUE(model_version, player, team, opp, market, side, line, kickoff_ts, odds, odds_at)
 );`;
 export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS request_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, used INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_cooldowns (provider TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, created_at INTEGER NOT NULL, source TEXT NOT NULL, joint_p REAL, decimal REAL, legs_json TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'legacy-research');
 CREATE TABLE IF NOT EXISTS pick6_batch_archives (strategy TEXT NOT NULL,signature TEXT NOT NULL,purpose TEXT NOT NULL,ticket_id INTEGER NOT NULL,PRIMARY KEY(strategy,signature,purpose));
 CREATE INDEX IF NOT EXISTS pick6_batch_archive_ticket ON pick6_batch_archives(ticket_id);

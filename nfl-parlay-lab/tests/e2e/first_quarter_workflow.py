@@ -1,26 +1,27 @@
 """Issue #11: production routes/browser, isolated explicit provider fixtures only.
 No real API credential or priced live market request. Existing six-pick workflow runs separately.
 """
-import os,json,time,signal,subprocess,tempfile,urllib.request,sqlite3,shutil
+import os,json,time,signal,subprocess,tempfile,urllib.request,shutil
+from platform_support import FIXTURE_PASSWORD, fixture_page, fixture_urlopen, fixture_db, chromium_path, fixture_node_options, stop_fixture_process
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 app=Path(__file__).resolve().parents[2];folder=tempfile.mkdtemp(prefix='parlay-e2e-');child=None
 log=open(folder+'/server.log','w');base='http://127.0.0.1:3015';calls=Path(folder+'/calls.jsonl')
-env={**os.environ,'DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':'--experimental-strip-types --import '+str(app/'tests/e2e/provider-loader.mjs')}
+env={**os.environ,'PARLAY_ADMIN_PASSWORD':FIXTURE_PASSWORD,'PARLAY_PUBLIC_ORIGIN':'','PARLAY_CACHE_ONLY':'0','DB_PATH':folder+'/parlay.db','ODDS_API_KEY':'odds_e2e_q1','FANDUEL_API_KEY':'fd_e2e_fixture','COLLECTOR_ENABLED':'0','REQUIRE_PERSISTENT_DB':'0','NODE_ENV':'production','PARLAY_E2E_FIXTURES':'1','PARLAY_E2E_FANDUEL':'1','PARLAY_E2E_Q1':'1','PARLAY_E2E_Q1_ODDS':'1','PARLAY_E2E_CALL_LOG':str(calls),'NODE_OPTIONS':fixture_node_options(app)}
 def usage(provider):return sum(json.loads(line)['provider']==provider for line in calls.read_text().splitlines()) if calls.exists() else 0
 try:
  child=subprocess.Popen(['node','scripts/run-app.mjs','start','--hostname','127.0.0.1','--port','3015'],cwd=app,env=env,stdout=log,stderr=subprocess.STDOUT)
  for _ in range(150):
   try:
-   with urllib.request.urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
+   with fixture_urlopen(base+'/api/health',timeout=1) as r:assert json.load(r)['database']=='ready'
    break
   except Exception:pass
   if child.poll() is not None:raise AssertionError('Q1 fixture server failed; inspect isolated test log')
   time.sleep(.1)
  else:raise AssertionError('Q1 server readiness timeout')
  with sync_playwright() as p:
-  browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH') or ('/usr/bin/chromium' if Path('/usr/bin/chromium').exists() else None),headless=True,args=['--no-sandbox'])
-  page=browser.new_page(viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
+  page=fixture_page(browser,viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
   expect(q.get_by_role('heading',name='First Quarter Parlays',exact=True)).to_be_visible();expect(q.get_by_role('article',name='Best 1Q Triple',exact=True)).to_be_visible();expect(q.get_by_role('article',name='Aggressive 1Q Triple',exact=True)).to_be_visible()
   assert usage('fanduel')==0 and usage('odds-api')==0,'Page load must not spend either provider credits'
@@ -46,7 +47,7 @@ try:
   for width,height in [(800,1280),(412,915)]:
    page.set_viewport_size({'width':width,'height':height});assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
   # Present Q1 rows with missing freshness proof must diagnose filtering, not absent coverage.
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    rowkey,original=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();fault=json.loads(original)
    for prop in fault['props']:
     if prop['record'].get('period')=='q1':prop['meta']['sourceStatus']='unknown'
@@ -58,7 +59,7 @@ try:
   assert any(r['stage']=='freshness' for r in rejected['diagnostics']['rejections']);assert rejected['status']=='unavailable'
   expect(q.get_by_role('region',name='Q1 diagnostics',exact=True)).to_contain_text('eligible props: 0')
   assert usage('fanduel')==2 and usage('odds-api')==0
-  with sqlite3.connect(folder+'/parlay.db') as db:db.execute('UPDATE cache SET value=? WHERE key=?',(original,rowkey))
+  with fixture_db(folder+'/parlay.db') as db:db.execute('UPDATE cache SET value=? WHERE key=?',(original,rowkey))
   # Explicit refresh shares the existing five-minute cache (no extra request).
   q.get_by_role('button',name='Fetch shared FanDuel board for Q1',exact=True).click();expect(q.get_by_role('article',name='Best 1Q Triple',exact=True).get_by_text('QB One',exact=True)).to_be_visible()
   assert usage('fanduel')==2
@@ -68,7 +69,7 @@ try:
   expect(q.get_by_role('article',name='Best 1Q Triple',exact=True).get_by_text('3 fresh FanDuel first-quarter selections',exact=False)).to_be_visible()
   assert usage('odds-api')>0
   legacy=page.request.get(base+'/api/first-quarter?provider=odds-api').json();assert legacy['diagnostics']['eligiblePlayers']==1;assert legacy['playerPropsAvailable'] is True;assert all(c['market']=='1Q passing yards' for c in legacy['candidates']);assert not legacy['best']['options'] and not legacy['aggressive']['options']
-  with sqlite3.connect(folder+'/parlay.db') as db:
+  with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();snapshot=json.loads(value);snapshot['props']=[p for p in snapshot['props'] if p['record'].get('period')=='game'];db.execute('UPDATE cache SET value=? WHERE key=?',(json.dumps(snapshot),key))
   before=(usage('fanduel'),usage('odds-api'))
   q.get_by_role('button',name='Generate 1Q Tickets from cache',exact=True).click()
@@ -77,10 +78,10 @@ try:
   assert (usage('fanduel'),usage('odds-api'))==before,'Unsupported snapshot must not trigger a paid fallback'
   assert 'fd_e2e_fixture' not in page.content() and 'odds_e2e_q1' not in page.content();assert not errors,errors
   browser.close()
- with sqlite3.connect(folder+'/parlay.db') as db:
+ with fixture_db(folder+'/parlay.db') as db:
   assert db.execute('SELECT COUNT(*) FROM saved_tickets').fetchone()[0]==0
   assert db.execute('SELECT COUNT(*) FROM forecast_snapshots').fetchone()[0]==0
  print('PASS: visible default Q1 section and two distinct single-game triples, verified Q1 prices/history/availability, no full-game substitution, unsupported-state UI, no automatic paid fallback, shared-cache reuse with zero additional odds requests, raw/matched/eligible/freshness diagnostics, documented optional Odds API coverage limit, unchanged six-pick availability, no record creation, phone/tablet layouts. External providers use isolated contract fixtures; live coverage is not claimed.')
 finally:
- if child and child.poll() is None:child.send_signal(signal.SIGTERM);child.wait(timeout=10)
+ if child and child.poll() is None:stop_fixture_process(child)
  log.close();shutil.rmtree(folder)

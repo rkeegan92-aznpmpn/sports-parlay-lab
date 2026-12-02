@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 import {refreshPropLine,cachedPropLine,propLineStatus,propLineEvidence,type PropLineRow} from './propline.ts';
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
@@ -18,9 +19,9 @@ import {verifyQuarterAvailability} from '../lib/providers/espn.ts';
 import {quarterMarketKey} from '../lib/propMarkets.ts';
 import {eligibilityWarnings} from '../lib/optimizer.ts';
 import {firstQuarterRejectionReasons} from '../lib/firstQuarter.ts';
-import type {Candidate,FirstQuarterCandidate} from '../lib/types.ts';
+import type {Candidate,FirstQuarterCandidate,Ticket} from '../lib/types.ts';
 import {conservativeContracts,type ProviderId,type Period,type NormalizedQuote} from '../lib/normalizedOdds.ts';
-import {fourFullOptions,fourQuarterOptions} from '../lib/fourOptions.ts';
+import {fourFullOptions,fourQuarterOptions,type RiskOption} from '../lib/fourOptions.ts';
 import {presetSlots,LOOSEST_PRESET_THRESHOLDS} from '../lib/presetGeneration.ts';
 type Db=Database.Database;
 type Games=Awaited<ReturnType<typeof freeSchedule>>;
@@ -51,14 +52,15 @@ export async function refreshOddsSnapshot(db:Db,key:string,period:Period,game:st
  const pause=json<{until:number;status:number}>(db,pauseKey(key));if(pause&&pause.until>now)throw new OddsApiError('Odds API is paused until '+new Date(pause.until).toISOString()+'. No request made.',pause.status);
  const cacheKey=snapshotKey(key,period,game),old=json<Snapshot>(db,cacheKey),failed=json<{at:number}>(db,failureKey(key,period));
  if(old&&now-old.at>=0&&now-old.at<300000&&(!failed||failed.at<old.at))return old;
+ if(process.env.PARLAY_CACHE_ONLY==='1')throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
  let flight=pending.get(db);if(!flight){flight=new Map();pending.set(db,flight);}if(flight.has(cacheKey))return flight.get(cacheKey)!;
  const work=(async()=>{let attempted=false;try{
   const games=await freeSchedule(free,now),selected=games.filter(g=>game==='ALL'||g.id===game);
   if(!selected.length)throw new OddsApiError('No verified upcoming games match the selection. No odds request made.',409);
-  attempted=true;const schedule=await fetchEvents(key,paid),mapping=matchNflEvents(schedule.events.map(e=>({id:e.id,home_team:e.home_team,away_team:e.away_team,starts_at:e.commence_time})),selected);
+  const budgeted=meteredFetch(db,'odds',key,paid,()=>now);attempted=true;const schedule=await fetchEvents(key,budgeted),mapping=matchNflEvents(schedule.events.map(e=>({id:e.id,home_team:e.home_team,away_team:e.away_team,starts_at:e.commence_time})),selected);
   const events=schedule.events.filter(e=>mapping.events.has(e.id)).slice(0,4),rows:Snapshot['rows']={},coverage:Snapshot['coverage']={};
   for(const event of events){
-   const verifiedPaid:typeof fetch=async(input,init)=>{const response=await paid(input,init);if(response.ok){const body=await response.clone().json().catch(()=>null) as Record<string,unknown>|null;
+   const verifiedPaid:typeof fetch=async(input,init)=>{const response=await budgeted(input,init);if(response.ok){const body=await response.clone().json().catch(()=>null) as Record<string,unknown>|null;
     if(body&&((body.id!=null&&body.id!==event.id)||(body.commence_time!=null&&(!providerTimestamp(body.commence_time)||Math.abs(Date.parse(providerTimestamp(body.commence_time)!)-Date.parse(event.commence_time))>60000))||(body.home_team!=null&&nflTeam(body.home_team)!==nflTeam(event.home_team))||(body.away_team!=null&&nflTeam(body.away_team)!==nflTeam(event.away_team))))throw new OddsApiError('Provider odds response contradicts the verified requested event; prices withheld.',503);
     if(body&&Array.isArray(body.bookmakers)){
      const open=(x:Record<string,unknown>)=>x.suspended!==true&&x.active!==false&&[x.status,x.market_status].every(v=>v==null||typeof v==='string'&&['open','active'].includes(v.toLowerCase()));
@@ -93,7 +95,7 @@ async function oddsAnalysis(snapshot:Snapshot,games:Games,f:typeof fetch,now:num
  }
  return {quotes,full,quarter,playerDiagnostics};
 }
-export async function multiResearch(db:Db,keys:ProviderKeys,period:Period,game='ALL',f:typeof fetch=fetch,now=Date.now(),testMode=false,slateGameIds?:ReadonlySet<string>){
+export async function multiResearch(db:Db,keys:ProviderKeys,period:Period,game='ALL',f:typeof fetch=fetch,now=Date.now(),testMode=false,slateGameIds?:ReadonlySet<string>,paper?:{recorded:ReadonlyMap<RiskOption,Ticket>;reserved:ReadonlySet<string>}){
  const games=await freeSchedule(f,now),selected=games.filter(g=>(game==='ALL'||g.id===game)&&(!slateGameIds||slateGameIds.has(g.id))),results=await Promise.allSettled((['fanduelapi','odds-api','propline'] as const).map(async provider=>{
   const key=keys[provider];if(!key)throw new Error('Not configured. No provider request made.');
   if(provider==='propline'){const snapshot=cachedPropLine(db,key,period,game,now);return {provider,coverage:[...new Set(Object.values(snapshot.coverage).flat())],...await oddsAnalysis(snapshot,selected,f,now,provider),note:`PropLine explicit period snapshot; ${snapshot.rejections.join(' ')||'No parser rejection recorded.'} Missing Q1/alternate markets are not invented.`};}
@@ -122,12 +124,12 @@ export async function multiResearch(db:Db,keys:ProviderKeys,period:Period,game='
    if(c){q.playerId=c.espnPlayerId??c.historyPlayerId??null;q.team=c.team;q.opponent=c.opp;full.push({candidate:{...c,quoteEvidence:q},quote:q});}if(qc){q.playerId=qc.espnPlayerId??qc.historyPlayerId??null;q.team=qc.team;q.opponent=qc.opponent;quarter.push({candidate:{...qc,quoteEvidence:q},quote:q});}quotes.push(q);
   }
  }
- const mergedFull=conservativeContracts(full.filter(x=>!eligibilityWarnings('best',x.candidate,now).length||!eligibilityWarnings('aggr',x.candidate,now).length)),mergedQ=conservativeContracts(quarter.filter(x=>!firstQuarterRejectionReasons(x.candidate,false,now).length));
+ const mergedFull=conservativeContracts(full.filter(x=>!eligibilityWarnings('best',x.candidate,now).length||!eligibilityWarnings('aggr',x.candidate,now).length),true),mergedQ=conservativeContracts(quarter.filter(x=>!firstQuarterRejectionReasons(x.candidate,false,now).length),true);
  const eligibility=quotes.map(q=>{const c=full.find(x=>x.quote.id===q.id),qc=quarter.find(x=>x.quote.id===q.id);return {quoteId:q.id,reasons:q.rejections?.length?q.rejections:c?eligibilityWarnings('aggr',c.candidate,now):qc?firstQuarterRejectionReasons(qc.candidate,true,now):['Player identity/history/availability analysis unavailable for this exact quote.']};});
  const propLineCache=propLineEvidence(db,keys.propline??'',period,game,now),propLineQuotes=quotes.filter(q=>q.provider==='propline'),propLineQuarter=quarter.filter(x=>x.quote.provider==='propline');
  const propLinePlayerAnalysis=results[2].status==='fulfilled'&&'playerDiagnostics'in results[2].value?results[2].value.playerDiagnostics:null;
  const propLineDiagnostics={...propLineCache,playerAnalysis:propLinePlayerAnalysis,pipeline:{selectedSidePrices:propLineQuotes.length,freshProviderSidePrices:propLineQuotes.filter(q=>q.status==='current-provider-snapshot').length,availabilityVerifiedCandidates:period==='Q1'?propLineQuarter.length:full.filter(x=>x.quote.provider==='propline').length,eligibleBestSidePrices:period==='Q1'?propLineQuarter.filter(x=>!firstQuarterRejectionReasons(x.candidate,false,now).length).length:full.filter(x=>x.quote.provider==='propline'&&!eligibilityWarnings('best',x.candidate,now).length).length,eligibleAggressiveSidePrices:period==='Q1'?propLineQuarter.filter(x=>!firstQuarterRejectionReasons(x.candidate,true,now).length).length:full.filter(x=>x.quote.provider==='propline'&&!eligibilityWarnings('aggr',x.candidate,now).length).length},eligibilityRejections:eligibility.filter(e=>propLineQuotes.some(q=>q.id===e.quoteId)&&e.reasons.length)};
- return {propLineDiagnostics,mode:period,selectedGame:game,scope:'All verified upcoming games or the selected matchup; no Sunday-only implicit filter.',games:games.map(g=>({id:g.id,label:g.label,kickoff:g.commence_time})),sources,providerStatus:multiProviderStatus(db,keys,now),quotes,eligibility,conflicts:[...mergedFull.conflicts,...mergedQ.conflicts],presetOptions:period==='FULL'?presetSlots(conservativeContracts(full.filter(x=>!eligibilityWarnings('aggr',x.candidate,now,LOOSEST_PRESET_THRESHOLDS).length)).eligible.map(x=>x.candidate),{now,testMode}):[],options:period==='FULL'?fourFullOptions(mergedFull.eligible.map(x=>x.candidate),now,testMode):fourQuarterOptions(mergedQ.eligible.map(x=>x.candidate),now),warnings:['RESEARCH ONLY — probabilities are uncalibrated; EV and combined prices are theoretical, not validated recommendations.','Provider data is independently sourced; direct FanDuel acceptance and same-game pricing are unverified.','No automatic provider refresh or fallback. Missing markets and lines are never invented.'],generatedAt:now};
+ return {propLineDiagnostics,mode:period,selectedGame:game,scope:'All verified upcoming games or the selected matchup; no Sunday-only implicit filter.',games:games.map(g=>({id:g.id,label:g.label,kickoff:g.commence_time})),sources,providerStatus:multiProviderStatus(db,keys,now),quotes,eligibility,conflicts:[...mergedFull.conflicts,...mergedQ.conflicts],presetOptions:period==='FULL'?presetSlots(conservativeContracts(full.filter(x=>!eligibilityWarnings('aggr',x.candidate,now,LOOSEST_PRESET_THRESHOLDS).length)).eligible.map(x=>x.candidate),{now,testMode}):[],options:period==='FULL'?fourFullOptions(mergedFull.eligible.map(x=>x.candidate),now,testMode,paper?.recorded,paper?.reserved):fourQuarterOptions(mergedQ.eligible.map(x=>x.candidate),now),warnings:['RESEARCH ONLY — probabilities are uncalibrated; EV and combined prices are theoretical, not validated recommendations.','Provider data is independently sourced; direct FanDuel acceptance and same-game pricing are unverified.','No automatic provider refresh or fallback. Missing markets and lines are never invented.'],generatedAt:now};
 }
 export async function refreshSelectedProvider(db:Db,keys:ProviderKeys,provider:ProviderId,period:Period,game:string,f:typeof fetch=fetch,now=Date.now()){
  if(provider==='propline')return refreshPropLine(db,keys.propline??'',period,game,f,f,now);

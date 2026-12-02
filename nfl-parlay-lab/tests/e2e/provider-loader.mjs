@@ -1,6 +1,8 @@
 import {nextSundayDate,nflDate} from '../../src/lib/sundayWindow.ts';
 import {quarterCsv} from '../quarterFixtures.ts';
 import {appendFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,isAbsolute,relative,sep} from 'node:path';
 // Explicit test-only external-provider fixtures. Never import from application code.
 import {fetcher,players,finishFixtureGames} from '../manualFixtures.ts';
 import {gunzipSync,gzipSync} from 'node:zlib';
@@ -12,10 +14,13 @@ if(process.env.PARLAY_E2E_PAPER==='1'&&(!paperKickoff||!Number.isFinite(Date.par
 if(process.env.PARLAY_E2E_FINAL==='1')finishFixtureGames();
 const day=paperKickoff?nflDate(paperKickoff):process.env.PARLAY_E2E_SUNDAY==='1'?nextSundayDate():new Date(Date.now()+(process.env.PARLAY_E2E_FINAL==='1'?-7:3)*864e5).toISOString().slice(0,10);
 const fixtureKickoff=paperKickoff??day+'T18:00:00Z';
+const callLog=process.env.PARLAY_E2E_CALL_LOG;
+const callLogDir=callLog?relative(tmpdir(),dirname(callLog)):'';
+const isolatedCallLog=callLog&&isAbsolute(callLog)&&!isAbsolute(callLogDir)&&callLogDir.split(sep)[0].startsWith('parlay-e2e-');
 const matrixDates=()=>[-3,-1,1].map(offset=>{const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+offset);while(Date.parse(d.toISOString().slice(0,10)+'T18:00:00Z')<=Date.now())d.setUTCDate(d.getUTCDate()+7);return d.toISOString().slice(0,10);});
 globalThis.fetch=async(input,init)=>{
  const url=String(input);
- const recordCall=(provider)=>{if(process.env.PARLAY_E2E_CALL_LOG?.startsWith('/tmp/parlay-e2e-'))appendFileSync(process.env.PARLAY_E2E_CALL_LOG,JSON.stringify({provider,path:new URL(url).pathname})+'\n');};
+ const recordCall=(provider)=>{if(isolatedCallLog)appendFileSync(callLog,JSON.stringify({provider,path:new URL(url).pathname})+'\n');};
  if(url.includes('play_by_play_')&&process.env.PARLAY_E2E_Q1==='1')return new Response(quarterCsv(url.includes('2026')?2026:2025));
  if(url.startsWith('https://api.prop-line.com/')){
   if(process.env.PARLAY_E2E_PROPLINE!=='1'||process.env.PROPLINE_API_KEY!=='propline_e2e_fixture')throw new Error('PropLine requests forbidden without isolated explicit fixtures');

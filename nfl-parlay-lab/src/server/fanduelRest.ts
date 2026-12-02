@@ -1,3 +1,4 @@
+import {meteredFetch} from './providerQuota.ts';
 import {providerTimestamp} from './providerTimestamp.ts';
 // Server-only authenticated adapter for the independent service documented at
 // https://fanduelapi.com/docs and /openapi.json. Never import into client components.
@@ -116,9 +117,10 @@ export async function refreshBoard(db:Database.Database,key:string,f:typeof fetc
  const cooldown=db.prepare('SELECT value FROM cache WHERE key=?').get(cooldownKey) as {value:string}|undefined;
  if(cooldown){const saved=JSON.parse(cooldown.value);if(saved.until>now)throw new FanDuelRestError(`FanDuel data service requests are paused. ${failureAdvice(saved.kind??failureKind(saved.status))}`,saved.status,saved.until,saved.kind??failureKind(saved.status));}
  const cached=readBoard(db,key);if(cached&&now-cached.fetchedAt>=0&&now-cached.fetchedAt<FD_TTL){assertBoardUsable(db,key,cached);return cached;}
+ if(process.env.PARLAY_CACHE_ONLY==='1')throw new FanDuelRestError('Provider refresh is disabled in cache-only mode.',503);
  let pending=inFlight.get(db);if(!pending){pending=new Map();inFlight.set(db,pending);}if(pending.has(id))return pending.get(id)!;
  const work=(async()=>{try {
-  const board=await fetchBoard(key,f,now);db.transaction(()=>{db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`fanduel-rest:board:${id}`,JSON.stringify(board),now);db.prepare('DELETE FROM cache WHERE key=?').run(`fanduel-rest:failure:${id}`);db.prepare('DELETE FROM cache WHERE key=?').run(cooldownKey);})();return board;
+  const board=await fetchBoard(key,meteredFetch(db,'fanduel',key,f,()=>now),now);db.transaction(()=>{db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`fanduel-rest:board:${id}`,JSON.stringify(board),now);db.prepare('DELETE FROM cache WHERE key=?').run(`fanduel-rest:failure:${id}`);db.prepare('DELETE FROM cache WHERE key=?').run(cooldownKey);})();return board;
  }catch(error){db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`fanduel-rest:failure:${id}`,JSON.stringify({at:now,status:error instanceof FanDuelRestError?error.status:503,kind:error instanceof FanDuelRestError?error.kind:'provider-down'}),now);if(error instanceof FanDuelRestError&&error.retryAt)db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(cooldownKey,JSON.stringify({until:error.retryAt,status:error.status,kind:error.kind}),now);throw error;}})();
  pending.set(id,work);try{return await work;}finally{pending.delete(id);}
 }

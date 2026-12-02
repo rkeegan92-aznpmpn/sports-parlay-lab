@@ -109,6 +109,7 @@ function LiveHome() {
       if (testMode) params.set('testMode', '1');
       const r = await fetch(`/api/tickets?${params}`, {
         cache: 'no-store',
+        headers:{'X-Parlay-Action':'1'},
         signal: request.signal,
       });
       if (!r.ok) {
@@ -180,7 +181,7 @@ function LiveHome() {
     try {
       const params = new URLSearchParams({ provider:'odds-api', game, date: date || 'ALL' });
       if (refresh) params.set('refresh', '1');
-      const response = await fetch(`/api/first-quarter?${params}`, { cache: 'no-store', signal: request.signal });
+      const response = await fetch(`/api/first-quarter?${params}`, { cache: 'no-store', headers:{'X-Parlay-Action':'1'}, signal: request.signal });
       const result = await response.json() as FirstQuarterData & { error?: string };
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
       if (!result.best || !result.aggressive || !Array.isArray(result.candidates)) {
@@ -273,6 +274,7 @@ function LiveHome() {
     <main className="mx-auto max-w-6xl space-y-3 p-3">
       <header className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-bold">NFL Parlay <span className="text-neon">Lab</span></h1>
+        <a href="/api/admin" className="text-xs underline">Administrator sign-in</a>
         <span className="rounded border border-amber-400 bg-amber-950/40 px-2 py-1 text-xs font-bold text-amber-200">
           PRE-GAME RESEARCH: {bt?.validationStatus === 'validated' ? 'BACKTESTED' : 'UNVALIDATED MODEL'}
         </span>
