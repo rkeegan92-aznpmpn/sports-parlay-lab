@@ -7,6 +7,7 @@ import type {sportsPaperHistory} from '@/server/sportsPaper';
 
 type History=ReturnType<typeof sportsPaperHistory>;
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
+const bookNames={fanduel:'FanDuel',prizepicks:'PrizePicks',underdog:'Underdog'};
 
 export function SportsPaperHistory({sport,version}:{sport:PaperSport;version:number}){
   const [history,setHistory]=useState<History|null>(null);
@@ -44,7 +45,7 @@ export function SportsPaperHistory({sport,version}:{sport:PaperSport;version:num
     {status&&<p role="status">{status}</p>}
     {history?.wagers.length===0&&<p>No saved {sport} paper tickets.</p>}
     {history?.wagers.map(wager=><article key={wager.id} className="rounded border p-3">
-      <h3 className="font-semibold">{wager.strategy} · {paperLabel(wager.status)}</h3>
+      <h3 className="font-semibold">{bookNames[wager.book]} · {wager.label} · {wager.book!=='fanduel'&&`${wager.mode==='flex'?'Flex':wager.book==='prizepicks'?'Power':'Standard'} · `}{wager.book!=='fanduel'&&wager.return_cents>0&&wager.return_cents<wager.stake_cents?'Partial payout':paperLabel(wager.status)}</h3>
       <p>{new Date(wager.created_at).toLocaleString()} · Stake {money(wager.stake_cents)}{wager.status!=='pending'&&` · Return ${money(wager.return_cents)}`}</p>
       <ul className="list-disc pl-5">{wager.legs.map((pick,i)=>{
         const grade=wager.grades[i];

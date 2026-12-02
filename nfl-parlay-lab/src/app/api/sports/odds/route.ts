@@ -4,6 +4,7 @@ import { PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
 import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
+import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,8 +41,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
   const sport = params.get('sport')?.toUpperCase() as FeedSport;
   const book = (params.get('book') ?? 'fanduel') as Book;
   const count = Number(params.get('count') ?? '6');
-  if (!Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !Number.isInteger(count) || count < 4 || count > 8) {
-    return NextResponse.json({ error: 'Choose a supported sport, book and pick count (4–8).' }, { status: 400 });
+  const mode=(params.get('mode')??'standard') as EntryMode;
+  if (!Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
+    return NextResponse.json({ error: 'Choose a supported sport, book, entry format and pick count.' }, { status: 400 });
   }
   const cacheKey = `sports-slate:v1:${sport}`;
   try {
@@ -64,9 +66,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
-      pickCount: picks.length, options: slateOptions(picks, sport, book, count).map(option=>({
+      pickCount: picks.length, options: slateOptions(picks, sport, book, count,mode).map(option=>({
         ...option,
-        ...(isPaperSport(sport) && book==='fanduel' && option.theoreticalDecimal!==null ? {paperOptionId:sportsPaperOptionId(sport,option)} : {}),
+        ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
       })),
     });
   } catch {

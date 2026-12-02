@@ -5,15 +5,15 @@ import {SCHEMA} from '../src/server/db.ts';
 import {PAPER_SCHEMA,ensurePaperStake} from '../src/server/paperSchema.ts';
 import {slateOptions,slatePicks,SPORT_FEEDS} from '../src/lib/sports/slate.ts';
 import {saveSportsWager,sportsPaperHistory,sportsPaperOptionId} from '../src/server/sportsPaper.ts';
-import {gradeSportsLeg,gradeSportsWagers,type PaperSport} from '../src/server/sportsPaperGrades.ts';
+import {gradeSportsLeg,gradeSportsWagers,sportsPaperReturn,type PaperSport} from '../src/server/sportsPaperGrades.ts';
 import {paperCycle,paperDashboard,reconcilePaperLedger} from '../src/server/paper.ts';
 
 const now=Date.parse('2026-12-01T18:00:00Z');
 const kickoff=new Date(now+3600_000).toISOString();
-const markets={NBA:'player_points',MLB:'batter_hits',MMA:'h2h'};
-const counts={NBA:4,MLB:6,MMA:8};
+const markets={NFL:'player_pass_yds',NBA:'player_points',MLB:'batter_hits',MMA:'h2h'};
+const counts={NFL:5,NBA:4,MLB:6,MMA:8};
 
-function fixture(db:Database.Database,sport:PaperSport,price=-110){
+function fixture(db:Database.Database,sport:PaperSport,price=-110,count=counts[sport]){
   const data=Array.from({length:32},(_,i)=>({
     id:String(i+101), sport_key:SPORT_FEEDS[sport].key, home_team:`Home ${i}`,away_team:`Away ${i}`,commence_time:kickoff,
     bookmakers:[{key:'fanduel',markets:[{key:markets[sport],last_update:new Date(now-1000).toISOString(),
@@ -21,9 +21,32 @@ function fixture(db:Database.Database,sport:PaperSport,price=-110){
         player_id:`player:${i}`,price}]}]}],
   }));
   db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`sports-slate:v1:${sport}`,JSON.stringify({data}),now);
-  const option=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',counts[sport])[0];
+  const option=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',count)[0];
   return {data,option,id:sportsPaperOptionId(sport,option)};
 }
+
+test('synthetic cached boards generate and save every supported pick count for all four sports',()=>{
+  for(const sport of ['NFL','NBA','MLB','MMA'] as const) for(let count=4;count<=8;count++){
+    const db=new Database(':memory:');
+    try{
+      db.exec(SCHEMA);
+      const {data}=fixture(db,sport,-110,count);
+      const options=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',count);
+      assert.equal(new Set(options.flatMap(o=>o.legs.map(l=>l.key))).size,count*4);
+      for(const [i,option] of options.entries()){
+        const strategy=(['Safer','Balanced','Aggressive','Long Shot'] as const)[i];
+        const id=sportsPaperOptionId(sport,option);
+        const saved=saveSportsWager(db,sport,strategy,count,id,now);
+        assert.equal(saved.created,true);
+        assert.deepEqual(saveSportsWager(db,sport,strategy,count,id,now),{id:saved.id,created:false});
+      }
+      const history=sportsPaperHistory(db,sport);
+      assert.equal(history.availableCents,96000);
+      assert.deepEqual(history.wagers.map(w=>[w.legs.length,w.status]),Array.from({length:4},()=>[count,'pending']));
+      assert.equal(paperDashboard(db).wagers.length,0);
+    }finally{db.close();}
+  }
+});
 
 test('sports paper saves immutable 4–8 pick quotes and reconciles PropLine results on the shared ledger',async()=>{
   const db=new Database(':memory:');
@@ -120,5 +143,27 @@ test('sport migration preserves existing NFL rows and grade references',()=>{
     ensurePaperStake(db as never);
     assert.deepEqual(db.prepare('SELECT id,sport,slate_key,ticket_json FROM paper_wagers').get(),{id:7,sport:'nfl',slate_key:'legacy',ticket_json:'{}'});
     assert.equal((db.prepare('SELECT ticket_id FROM paper_ticket_grades').get() as {ticket_id:number}).ticket_id,7);
+  }finally{db.close();}
+});
+
+test('published DFS payouts grade Flex losses, ties and refunds without treating projections as odds',()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  try{
+    const {data}=fixture(db,'NBA');
+    const legs=slatePicks(data,'NBA','fanduel',now).slice(0,4).map(p=>({...p,baseDfs:true,team:p.home}));
+    const actuals=[3,4,5,1];
+    const outcomes=(values:number[])=>legs.slice(0,values.length).map((leg,i)=>{
+      const event=data.find(r=>r.id===leg.event)!;
+      return gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[{player_name:leg.player,player_id:leg.playerId,stat_type:'points',stat_value:values[i]}]});
+    });
+    const prize={book:'prizepicks' as const,mode:'flex' as const,payoutVersion:1};
+    const dog={book:'underdog' as const,mode:'flex' as const,payoutVersion:1};
+    assert.equal(sportsPaperReturn(legs,outcomes(actuals),1000,prize).returnCents,1500);
+    assert.equal(sportsPaperReturn(legs,outcomes(actuals),1000,dog).returnCents,1400);
+    assert.equal(sportsPaperReturn(legs.slice(0,2),outcomes([3,2]),1000,prize).returnCents,1500);
+    assert.equal(sportsPaperReturn(legs.slice(0,2),outcomes([3,2]),1000,{...dog,mode:'standard'}).status,'void');
+    assert.equal(sportsPaperReturn(legs.slice(0,3),outcomes([3,4,2]),1000,dog).returnCents,3500);
+    assert.equal(sportsPaperReturn(legs,outcomes(actuals),1000,{...prize,payoutVersion:99}).status,'pending');
   }finally{db.close();}
 });

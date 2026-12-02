@@ -118,12 +118,15 @@ export function reconcilePaperLedger(db:Db,now=Date.now()){
  for(const w of wagers){
   db.transaction(()=>{
    const latest=db.prepare('SELECT legs_json FROM paper_ticket_grades WHERE ticket_id=?').get(w.id) as {legs_json:string}|undefined;
-   const returnForSport=w.sport==='nfl'?paperReturn:sportsPaperReturn;
-   let outcome:ReturnType<typeof paperReturn>;try{outcome=returnForSport(JSON.parse(w.legs_json),JSON.parse(latest?.legs_json??'[]'),w.stake_cents);}catch{return;}
+   let outcome:ReturnType<typeof paperReturn>;
+   try{
+    const legs=JSON.parse(w.legs_json),grades=JSON.parse(latest?.legs_json??'[]');
+    outcome=w.sport==='nfl'?paperReturn(legs,grades,w.stake_cents):sportsPaperReturn(legs,grades,w.stake_cents,JSON.parse(w.ticket_json));
+   }catch{return;}
    const previous=db.prepare('SELECT * FROM paper_settlements WHERE wager_id=?').get(w.id) as {status:PaperOutcome;return_cents:number;revision:number}|undefined;
    if(previous?.status===outcome.status&&previous.return_cents===outcome.returnCents){db.prepare('UPDATE paper_settlements SET checked_at=? WHERE wager_id=?').run(now,w.id);return;}
    const revision=(previous?.revision??0)+1,delta=outcome.returnCents-(previous?.return_cents??0);
-   db.prepare('INSERT INTO paper_ledger(event_key,wager_id,created_at,kind,amount_cents,note) VALUES(?,?,?,?,?,?)').run(`result:${w.id}:${revision}`,w.id,now,previous&&previous.status!=='pending'?'correction':'settlement',delta,`${previous?.status??'pending'} → ${outcome.status}; estimated product payout, not a sportsbook settlement.`);
+   db.prepare('INSERT INTO paper_ledger(event_key,wager_id,created_at,kind,amount_cents,note) VALUES(?,?,?,?,?,?)').run(`result:${w.id}:${revision}`,w.id,now,previous&&previous.status!=='pending'?'correction':'settlement',delta,`${previous?.status??'pending'} → ${outcome.status}. Simulated return.`);
    db.prepare('INSERT INTO paper_settlements(wager_id,status,return_cents,revision,checked_at) VALUES(?,?,?,?,?) ON CONFLICT(wager_id) DO UPDATE SET status=excluded.status,return_cents=excluded.return_cents,revision=excluded.revision,checked_at=excluded.checked_at').run(w.id,outcome.status,outcome.returnCents,revision,now);
   }).immediate();
  }

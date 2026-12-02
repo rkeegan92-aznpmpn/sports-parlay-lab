@@ -1,15 +1,20 @@
 import type Database from 'better-sqlite3';
-import { SPORT_FEEDS, type FeedSport, type Pick } from '../lib/sports/slate.ts';
+import { SPORT_FEEDS, type FeedSport, type Pick, type Book } from '../lib/sports/slate.ts';
 import { contractHit, contractPush } from '../lib/propMarkets.ts';
 import { paperPayout } from '../lib/paper.ts';
+import {acceptsEntryCount,dfsMultiplier,type EntryMode} from '../lib/sports/dfs.ts';
 import type { LegGrade } from './savedGrades.ts';
 import { PROPLINE_BASE } from './propline.ts';
 
-export type PaperSport = Exclude<FeedSport, 'NFL'>;
-export const isPaperSport = (value: unknown): value is PaperSport => value === 'NBA' || value === 'MLB' || value === 'MMA';
+export type PaperSport = FeedSport;
+export const isPaperSport = (value: unknown): value is PaperSport => typeof value === 'string' && Object.hasOwn(SPORT_FEEDS,value);
+// The existing NFL collector owns the legacy 'nfl' ticket format.
+export const snapshotPaperSport = (sport:PaperSport) => sport==='NFL'?'nfl-snapshot':sport.toLowerCase();
 const statKeys: Record<string, string> = {
+  player_pass_yds:'passing_yards', player_rush_yds:'rushing_yards', player_reception_yds:'receiving_yards',
   player_points:'points', player_rebounds:'rebounds', player_assists:'assists', player_threes:'threes',
   batter_hits:'hits', batter_total_bases:'total_bases', batter_home_runs:'home_runs', pitcher_strikeouts:'strikeouts',
+  player_significant_strikes:'significant_strikes',player_takedowns:'takedowns',
 };
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 const name = (value: unknown) => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'') : '';
@@ -20,7 +25,7 @@ export function pendingSportsGrade(leg: Pick): LegGrade {
   return {rulesVersion, player:leg.player || leg.matchup, market:leg.market, side:leg.side, line:leg.line, status:'pending', hit:null, actual:null, reason:'awaiting-final-result'};
 }
 
-export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown): LegGrade {
+export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean): LegGrade {
   const pending = pendingSportsGrade(leg);
   const result = object(body);
   if (String(result.id) !== leg.event || result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key) ||
@@ -29,6 +34,10 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown): Leg
   const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff};
   if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
   if (result.status !== 'final') return pending;
+  if(book==='underdog'&&sport==='MLB'&&leg.market.startsWith('batter_')){
+    if(started===undefined)return {...pending,reason:'starting-lineup-unverified'};
+    if(!started)return {...pending,...proof,status:'void',reason:'verified-batter-did-not-start'};
+  }
   const stats = Array.isArray(result.stats) ? result.stats.map(object) : [];
   const stat = (key: string, matches: (row: Record<string, unknown>) => boolean): number | null => {
     const rows = stats.filter(row => row.stat_type === key && matches(row));
@@ -63,37 +72,65 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown): Leg
   return {...pending,...proof,status:'settled',actual,hit:hit?1:0,reason:'verified-final-result'};
 }
 
-export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: number) {
-  const valid = legs.length >= 4 && legs.length <= 8 && legs.length === grades.length && grades.every((grade,i) => {
+export type SportsPaperTerms={book?:Book;mode?:EntryMode;payoutVersion?:number};
+export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: number,{book='fanduel',mode='standard',payoutVersion}:SportsPaperTerms={}) {
+  const pending={status:'pending' as const,returnCents:0,finalized:false};
+  const valid = acceptsEntryCount(book,mode,legs.length) && legs.length === grades.length && grades.every((grade,i) => {
     const leg = legs[i], expected = pendingSportsGrade(leg);
     if (!grade || grade.rulesVersion !== rulesVersion || grade.player !== expected.player || grade.market !== leg.market ||
         grade.side !== leg.side || grade.line !== leg.line) return false;
     if (grade.status === 'pending') return true;
     if (grade.resultSource !== 'propline' || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
-    if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes'].includes(grade.reason ?? '');
+    if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes','verified-batter-did-not-start'].includes(grade.reason ?? '');
     if (!number(grade.actual)) return false;
     if (grade.status === 'push') return leg.market !== 'h2h' && contractPush(grade.actual,leg.side,leg.line);
     if (grade.status !== 'settled') return false;
     if (leg.market === 'h2h') return (grade.actual === 0 || grade.actual === 1) && grade.actual === grade.hit;
     return !contractPush(grade.actual,leg.side,leg.line) && Number(contractHit(grade.actual,leg.side,leg.line)) === grade.hit;
   });
-  return valid ? paperPayout(legs,grades,stake) : {status:'pending' as const,returnCents:0,finalized:false};
+  if(!valid)return pending;
+  if(book==='fanduel')return paperPayout(legs,grades,stake);
+  if(payoutVersion!==1||grades.some(g=>g.status==='pending')||legs.some(l=>!l.baseDfs||!l.team))return pending;
+  const eligible=legs.filter((_,i)=>grades[i].status!=='void'&&(book==='prizepicks'||grades[i].status!=='push'));
+  if(eligible.length<2||new Set(eligible.map(l=>name(l.team))).size<2)return {status:'void' as const,returnCents:stake,finalized:true};
+  const active=grades.filter(g=>g.status==='settled'),misses=active.filter(g=>g.hit===0).length;
+  let multiplier:number;
+  if(!active.length)return pending; // PrizePicks publishes tie pricing only when a non-tied pick remains.
+  if(book==='prizepicks'&&active.length===1)multiplier=misses?0:1.5;
+  else {
+    const effectiveMode=mode==='flex'&&active.length===2&&legs.length>2?'standard':mode;
+    multiplier=dfsMultiplier(book,effectiveMode,active.length,misses);
+  }
+  const returnCents=Math.round(stake*multiplier);
+  return {status:multiplier===0?'loss' as const:active.length<legs.length?'push-adjusted-win' as const:'win' as const,returnCents,finalized:true};
+}
+
+function mlbStarted(body:unknown,leg:Pick):boolean|undefined {
+  const id=/^mlb:(\d+)$/.exec(leg.playerId??'')?.[1];
+  const teams=object(object(body).teams);
+  const roster=leg.team===leg.home?object(teams.home):leg.team===leg.away?object(teams.away):{};
+  const order=roster.battingOrder;
+  if(!id||!Array.isArray(order)||order.length!==9||new Set(order).size!==9||order.some(n=>!Number.isSafeInteger(n)))return;
+  if(object(object(object(roster.players)[`ID${id}`]).person).id!==Number(id))return;
+  return order.includes(Number(id));
 }
 
 export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, now: number, key = process.env.PROPLINE_API_KEY?.trim(), selectedSport?:PaperSport) {
-  const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,g.status,g.finalized,g.legs_json AS previous
+  const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,w.ticket_json,g.legs_json AS previous
     FROM paper_wagers w JOIN paper_ticket_grades g ON w.id=g.ticket_id
-    WHERE w.sport IN ('nba','mlb','mma') AND (? IS NULL OR w.sport=?) AND (g.finalized=0 OR w.created_at>=?)`)
-    .all(selectedSport?.toLowerCase()??null,selectedSport?.toLowerCase()??null,selectedSport?0:now-7*86400000) as {
-      id:number; sport:string; legs_json:string; stake_cents:number; previous:string;
+    WHERE w.sport IN ('nfl-snapshot','nba','mlb','mma') AND (? IS NULL OR w.sport=?) AND (g.finalized=0 OR w.created_at>=?)`)
+    .all(selectedSport?snapshotPaperSport(selectedSport):null,selectedSport?snapshotPaperSport(selectedSport):null,selectedSport?0:now-7*86400000) as {
+      id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;
     }[];
   const results = new Map<string, unknown>();
+  const lineups=new Map<number,unknown>();
   const providerErrors = new Set<string>();
   let checked = 0, paused = false;
   for (const row of rows) {
-    const sport = row.sport.toUpperCase();
+    const sport = row.sport==='nfl-snapshot'?'NFL':row.sport.toUpperCase();
     if (!isPaperSport(sport)) continue;
     const legs = JSON.parse(row.legs_json) as Pick[];
+    const terms=JSON.parse(row.ticket_json) as SportsPaperTerms;
     if (!legs.some(leg => Date.parse(leg.kickoff) < now)) continue;
     const previous = JSON.parse(row.previous) as LegGrade[];
     const grades: LegGrade[] = [];
@@ -125,10 +162,25 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         } else if (!key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
         results.set(cacheKey,result);
       }
-      const grade = gradeSportsLeg(leg,sport,results.get(cacheKey));
+      const result=results.get(cacheKey);
+      let started:boolean|undefined;
+      if(terms.book==='underdog'&&sport==='MLB'&&leg.market.startsWith('batter_')&&object(result).status==='final'){
+        const pk=leg.mlbGamePk??object(result).mlb_game_pk;
+        if(typeof pk==='number'&&Number.isSafeInteger(pk)&&pk>0){
+          if(!lineups.has(pk)){
+            try{
+              const response=await f(`https://statsapi.mlb.com/api/v1/game/${pk}/boxscore`,{signal:AbortSignal.timeout(8000),redirect:'error'});
+              if(!response.ok)throw new Error();
+              lineups.set(pk,await response.json());
+            }catch{lineups.set(pk,null);providerErrors.add('MLB starting lineups unavailable. Underdog batter picks without verified starts remain pending.');}
+          }
+          started=mlbStarted(lineups.get(pk),leg);
+        }
+      }
+      const grade = gradeSportsLeg(leg,sport,result,terms.book,started);
       grades.push(grade.status==='pending' && previous[index]?.status!=='pending' ? previous[index] ?? grade : grade);
     }
-    const outcome = sportsPaperReturn(legs,grades,row.stake_cents);
+    const outcome = sportsPaperReturn(legs,grades,row.stake_cents,terms);
     const state = {status:outcome.status, legs_json:JSON.stringify(grades), finalized:Number(outcome.finalized)};
     db.transaction(()=>{
       const latest = db.prepare('SELECT status,legs_json,finalized,checked_at FROM paper_ticket_grades WHERE ticket_id=?').get(row.id) as typeof state & {checked_at:number};
