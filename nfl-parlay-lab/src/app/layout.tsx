@@ -1,5 +1,6 @@
 import './globals.css';
 import type { Metadata, Viewport } from 'next';
+import {SportsNavigation} from './components/SportsNavigation';
 export const metadata: Metadata = {
   title: 'NFL Parlay Lab',
   description: 'NFL player-prop research tool. Not betting advice.',
@@ -15,5 +16,5 @@ export const viewport: Viewport = {
   themeColor: '#0b1220',
 };
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body>{children}<SportsNavigation/></body></html>;
 }

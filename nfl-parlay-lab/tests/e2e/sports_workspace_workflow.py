@@ -1,0 +1,201 @@
+"""Browser navigation, paper ledger, and settlement with SIMULATED quotes only."""
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+from playwright.sync_api import expect, sync_playwright
+from platform_support import (FIXTURE_PASSWORD, chromium_path, fixture_db,
+                              fixture_node_options, fixture_page, fixture_urlopen, stop_fixture_process)
+
+app = Path(__file__).resolve().parents[2]
+folder = tempfile.mkdtemp(prefix='parlay-e2e-workspaces-')
+base = 'http://127.0.0.1:3023'
+db_path = str(Path(folder) / 'parlay.db')
+kickoff = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).isoformat()
+env = {
+    **os.environ, 'DB_PATH': db_path, 'ODDS_API_KEY': '', 'PROPLINE_API_KEY': '', 'FANDUEL_API_KEY': '',
+    'PARLAY_ADMIN_PASSWORD': FIXTURE_PASSWORD, 'PARLAY_PUBLIC_ORIGIN': '', 'PARLAY_CACHE_ONLY': '1',
+    'COLLECTOR_ENABLED': '0', 'REQUIRE_PERSISTENT_DB': '0', 'NODE_ENV': 'production',
+    'PARLAY_E2E_FIXTURES': '1', 'PARLAY_E2E_PAPER': '1', 'PARLAY_E2E_PAPER_OFFSET': '0',
+    'PARLAY_E2E_PAPER_KICKOFF': kickoff, 'NODE_OPTIONS': fixture_node_options(app),
+}
+markets = {
+    'NFL': ('football_nfl', 'player_pass_yds', 'passing_yards'),
+    'NBA': ('basketball_nba', 'player_points', 'points'),
+    'MLB': ('baseball_mlb', 'pitcher_strikeouts', 'strikeouts'),
+    'MMA': ('mma_ufc', 'player_significant_strikes', 'significant_strikes'),
+}
+links = {'Sports dashboard': '/sports', 'NFL Parlay Lab': '/', **{
+    f'{sport} Parlay Lab': f'/sports/{sport.lower()}' for sport in ('NBA', 'MLB', 'MMA')
+}}
+child = None
+log = open(Path(folder) / 'server.log', 'w', encoding='utf-8')
+
+
+def start():
+    global child
+    child = subprocess.Popen(['node', 'scripts/run-app.mjs', 'start', '--hostname', '127.0.0.1', '--port', '3023'],
+                             cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT)
+    for _ in range(120):
+        try:
+            with fixture_urlopen(base + '/api/health', timeout=2) as response:
+                assert json.load(response)['database'] == 'ready'
+                return
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        if child.poll() is not None:
+            raise AssertionError('Workspace fixture server exited')
+        time.sleep(.1)
+    raise AssertionError('Workspace fixture server did not start')
+
+
+def seed_snapshots():
+    now = int(time.time() * 1000)
+    observed = datetime.datetime.fromtimestamp((now - 60000) / 1000, datetime.timezone.utc).isoformat()
+    with fixture_db(db_path) as db:
+        for sport, (sport_key, market, stat) in markets.items():
+            events = []
+            for i in range(32):
+                player = f'SIMULATED Player {i}'
+                home = player if sport == 'MMA' else f'SIMULATED Home {i}'
+                event = {'id': str(i + 100), 'sport_key': sport_key, 'commence_time': kickoff,
+                         'home_team': home, 'away_team': f'SIMULATED Away {i}'}
+                result = {**event, 'status': 'final', 'stats': [
+                    {'stat_type': stat, 'player_name': player, 'stat_value': 4},
+                    *([{'stat_type': 'completed_rounds', 'stat_value': 3},
+                       {'stat_type': 'went_distance', 'stat_value': 1}] if sport == 'MMA' else []),
+                ]}
+                db.execute('INSERT INTO cache VALUES (?,?,?)',
+                           (f"sports-paper-stats:v1:{sport}:{event['id']}", json.dumps(result), now))
+                bookmakers = []
+                for book in ('fanduel', 'prizepicks', 'underdog'):
+                    rounds = sport == 'MMA' and book == 'fanduel'
+                    outcome = {'name': 'Over', 'description': '' if rounds else player,
+                               'point': 2.5, 'player_team': home, 'price': -110, 'payout_multiplier': 1,
+                               'dfs_odds_type': 'standard'}
+                    bookmakers.append({'key': book, 'markets': [
+                        {'key': 'total_rounds' if rounds else market, 'last_update': observed, 'outcomes': [outcome]},
+                    ]})
+                events.append({**event, 'bookmakers': bookmakers})
+            db.execute('INSERT INTO cache VALUES (?,?,?)',
+                       (f'sports-slate:v1:{sport}', json.dumps({'fetchedAt': observed, 'data': events}), now))
+
+
+def footer(page):
+    return page.get_by_role('navigation', name='Parlay Lab workspaces')
+
+
+def verify_footer(page, active):
+    for label, href in links.items():
+        link = footer(page).get_by_role('link', name=label, exact=True)
+        expect(link).to_have_attribute('href', href)
+        if label == active:
+            expect(link).to_have_attribute('aria-current', 'page')
+        else:
+            assert link.get_attribute('aria-current') is None
+
+
+def open_sport(page, sport):
+    if sport == 'NFL':
+        # The original NFL Lab stays at /; its multi-provider snapshot tools also remain on the dashboard.
+        footer(page).get_by_role('link', name='NFL Parlay Lab', exact=True).click()
+        expect(page).to_have_url(base + '/')
+        expect(page.get_by_role('button', name='Free data + manual odds', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Paper Betting', exact=True)).to_be_visible()
+        verify_footer(page, 'NFL Parlay Lab')
+        footer(page).get_by_role('link', name='Sports dashboard', exact=True).click()
+        expect(page).to_have_url(base + '/sports')
+        verify_footer(page, 'Sports dashboard')
+        return
+    footer(page).get_by_role('link', name=f'{sport} Parlay Lab', exact=True).click()
+    expect(page).to_have_url(f'{base}/sports/{sport.lower()}')
+    expect(page.get_by_role('heading', name=f'{sport} Parlay Lab', exact=True)).to_be_visible()
+    verify_footer(page, f'{sport} Parlay Lab')
+    sections = page.get_by_role('navigation', name=f'{sport} workspace sections')
+    for label, fragment in [('Ticket builder', 'ticket-builder'), ('Paper ticket tracking', 'paper-ticket-history')]:
+        sections.get_by_role('link', name=label, exact=True).click()
+        expect(page).to_have_url(f'{base}/sports/{sport.lower()}#{fragment}')
+        expect(page.locator(f'#{fragment}')).to_be_visible()
+    signin = page.get_by_role('link', name='Administrator sign-in')
+    expect(signin).to_have_attribute('href', f'/api/admin?next={sport.lower()}')
+    signin.click()
+    expect(page).to_have_url(f'{base}/sports/{sport.lower()}')
+
+
+try:
+    start()
+    seed_snapshots()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(), headless=True, args=['--no-sandbox'])
+        page = fixture_page(browser, viewport={'width': 412, 'height': 915})
+        page.goto(base + '/sports')
+        verify_footer(page, 'Sports dashboard')
+        wallet = 1000
+        for sport in markets:
+            open_sport(page, sport)
+            history = page.get_by_role('region', name=f'{sport} paper history')
+            for book, count, card in [('FanDuel', 4, 'Safer'), ('PrizePicks', 2, 'Entry 1'), ('Underdog', 3, 'Entry 1')]:
+                page.get_by_label('Book', exact=True).select_option(label=book)
+                page.get_by_label('Picks', exact=True).select_option(str(count))
+                if book == 'Underdog':
+                    page.get_by_label('Entry format', exact=True).select_option('flex')
+                page.get_by_role('button', name='Generate Ticket', exact=True).click()
+                expect(page.get_by_text(f'Generated 4 {count}-pick tickets from cached odds.', exact=True)).to_be_visible()
+                option = page.get_by_role('article', name=card, exact=True)
+                expect(option.get_by_role('listitem')).to_have_count(count)
+                expect(option).to_contain_text('SIMULATED')
+                option.get_by_role('button', name='Save Paper Ticket', exact=True).click()
+                expect(page.get_by_text('Paper ticket saved.', exact=True)).to_be_visible()
+                wallet -= 10
+                expect(history).to_contain_text(f'Shared virtual funds available ${wallet:,.2f}')
+                option.get_by_role('button', name='Save Paper Ticket', exact=True).click()
+                expect(page.get_by_text('Paper ticket already saved.', exact=True)).to_be_visible()
+                expect(history).to_contain_text(f'Shared virtual funds available ${wallet:,.2f}')
+            expect(history.get_by_role('article')).to_have_count(3)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            if sport != 'NFL':
+                page.get_by_role('link', name='Back to sports dashboard', exact=True).click()
+                expect(page).to_have_url(base + '/sports')
+
+        dashboard = page.get_by_role('navigation', name='Sports', exact=True)
+        for sport in markets:
+            dashboard.get_by_role('button', name=re.compile(f'^{sport}')).click()
+            target = page.get_by_role('link', name=f'Open {sport} Parlay Lab', exact=True)
+            expect(target).to_have_attribute('href', links[f'{sport} Parlay Lab'])
+            target.click()
+            expect(page).to_have_url(base + links[f'{sport} Parlay Lab'])
+            footer(page).get_by_role('link', name='Sports dashboard', exact=True).click()
+
+        page.goto(base + '/sports/nfl')
+        expect(page).to_have_url(base + '/')
+        assert page.request.get(base + '/sports/unknown').status == 404
+        assert page.request.get(base + '/api/admin?next=https://invalid.example', max_redirects=0).headers['location'] == '/'
+        with fixture_db(db_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM paper_ledger WHERE kind='stake'").fetchone()[0] == 12
+        stop_fixture_process(child)
+        child = None
+        env['PARLAY_E2E_PAPER_OFFSET'] = str(2 * 3600000)
+        start()
+        page.goto(base + '/sports')
+        for sport in markets:
+            open_sport(page, sport)
+            history = page.get_by_role('region', name=f'{sport} paper history')
+            history.get_by_role('button', name='Check paper results', exact=True).click()
+            expect(history.get_by_text('Paper result check complete.', exact=True)).to_be_visible()
+            expect(history.get_by_role('heading', name='Win', exact=False)).to_have_count(3)
+        with fixture_db(db_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM paper_settlements WHERE status='win'").fetchone()[0] == 12
+            assert db.execute("SELECT COUNT(*) FROM request_limits WHERE bucket LIKE 'provider:%'").fetchone()[0] == 0
+        browser.close()
+    print('PASS: four workspace links, dashboard returns, section links, scoped sign-in, and all 12 SIMULATED provider saves and grades.')
+finally:
+    if child and child.poll() is None:
+        stop_fixture_process(child)
+    log.close()
+    shutil.rmtree(folder)

@@ -38,7 +38,7 @@ export function SportsPaperHistory({sport,version}:{sport:PaperSport;version:num
     finally{setBusy(false);}
   }
 
-  return <section aria-label={`${sport} paper history`} className="rounded-lg border p-5 space-y-3">
+  return <section id="paper-ticket-history" aria-label={`${sport} paper history`} className="rounded-lg border p-5 space-y-3">
     <h2 className="text-xl font-semibold">{sport} paper tickets</h2>
     {history&&<p>Shared virtual funds available {money(history.availableCents)} · Stake per ticket {money(history.stakeCents)}</p>}
     <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('grade')}>Check paper results</button>
