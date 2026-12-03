@@ -3,7 +3,7 @@ import {getDb} from '@/server/db.ts';
 import {BOOKS,type Book} from '@/lib/sports/slate.ts';
 import {ENTRY_MODES,acceptsEntryCount} from '@/lib/sports/dfs.ts';
 import {isPaperSport} from '@/server/sportsPaperGrades.ts';
-import {practiceHistory,savePracticeTicket} from '@/server/sportsPractice.ts';
+import {gradePracticeTicket,practiceHistory,savePracticeTicket} from '@/server/sportsPractice.ts';
 import {PracticeInputError} from '@/lib/sports/practice.ts';
 import {PaperError} from '@/server/paper.ts';
 
@@ -26,6 +26,11 @@ export async function POST(request:Request){
     if(text.length>16000)return error('Practice request too large.',413);
     body=JSON.parse(text);
   }catch{return error('Invalid practice request.');}
+  if(body?.action==='grade'){
+    if(!isPaperSport(body.sport)||!BOOKS.includes(body.book)||!Number.isSafeInteger(body.id)||body.id<1)return error('Choose a valid practice ticket.');
+    try{return NextResponse.json(gradePracticeTicket(getDb(),body.sport,body.book,body.id,body.actuals),{headers:noStore});}
+    catch(e){return e instanceof PaperError?error(e.message,409):error('Practice results could not be saved.',503);}
+  }
   if(!body||!isPaperSport(body.sport)||!BOOKS.includes(body.book)||!ENTRY_MODES.includes(body.mode)||
     !acceptsEntryCount(body.book,body.mode,body.count)||!['demo','manual'].includes(body.source)||
     typeof body.label!=='string'||!Array.isArray(body.lines))return error('Choose a valid practice ticket.');

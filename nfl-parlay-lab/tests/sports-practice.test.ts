@@ -2,9 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {SCHEMA} from '../src/server/db.ts';
-import {practiceHistory,savePracticeTicket} from '../src/server/sportsPractice.ts';
+import {gradePracticeTicket,practiceHistory,savePracticeTicket} from '../src/server/sportsPractice.ts';
 import {practiceOptions,type PracticeLine} from '../src/lib/sports/practice.ts';
 import {BOOKS,SPORT_FEEDS,type FeedSport} from '../src/lib/sports/slate.ts';
+import {acceptsEntryCount} from '../src/lib/sports/dfs.ts';
+
+test('NBA, MLB and MMA generate two disjoint entries and settle at every permitted 4–8 pick count',()=>{
+  for(const sport of ['NBA','MLB','MMA'] as const) for(const book of BOOKS) for(let count=4;count<=8;count++){
+    if(!acceptsEntryCount(book,'standard',count)){
+      assert.throws(()=>practiceOptions(sport,book,'standard',count,'demo'),/outside the entry limits/);
+      continue;
+    }
+    const db=new Database(':memory:');
+    try{
+      db.exec(SCHEMA);
+      const [first,second]=practiceOptions(sport,book,'standard',count,'demo');
+      assert.equal(first.legs.length,count);
+      assert.equal(second.legs.length,count);
+      assert.equal(new Set([...first.legs,...second.legs].map(leg=>leg.key)).size,count*2);
+      const saved=savePracticeTicket(db,sport,book,'standard',count,'demo',[],first.label);
+      assert.equal(saved.history.availableCents,99000);
+      const actuals=first.legs.map(leg=>leg.line!+(leg.side==='Over'?1:-1));
+      const result=gradePracticeTicket(db,sport,book,saved.id,actuals).history;
+      assert.equal(result.tickets[0].status,'win');
+      assert.equal(result.availableCents,99000+result.tickets[0].return_cents!);
+      assert.deepEqual(result.tickets[0].actuals,actuals);
+      assert.throws(()=>gradePracticeTicket(db,sport,book,saved.id,actuals),/already graded/);
+      assert.deepEqual(db.prepare('SELECT count(*) AS n FROM paper_wagers').get(),{n:0});
+    }finally{db.close();}
+  }
+});
 
 test('demo tickets for every sport and book are idempotent and isolated from live paper and provider caches',()=>{
   const db=new Database(':memory:');

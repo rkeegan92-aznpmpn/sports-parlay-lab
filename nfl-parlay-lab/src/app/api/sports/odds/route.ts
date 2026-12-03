@@ -1,12 +1,13 @@
 import {meteredFetch} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
-import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
+import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
 import { archivedFullPropLine, PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
 import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
 import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts';
+import {sportsScheduleStatus} from '@/server/sportsScheduleStatus.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,7 +21,7 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
   const work = (async () => {
     const config = SPORT_FEEDS[sport];
     const url = new URL(`${PROPLINE_BASE}/sports/${config.key}/odds`);
-    const markets=book==='fanduel'?config.markets:[...Object.keys(projectionStats[sport]),...researchMarkets[sport]].join(',');
+    const markets=(book==='fanduel'?sportsbookMarkets(sport):[...Object.keys(projectionStats[sport]),...researchMarkets[sport]]).join(',');
     // Bulk odds returns the full event array. Alternate lines ride their base market.
     url.search = new URLSearchParams({ markets, bookmakers: book==='fanduel'?BOOKS.join(','):'prizepicks,underdog', max_age: '1800' }).toString();
     const response = await meteredFetch(getDb(),'propline',key)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
@@ -51,6 +52,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
   const mode=(params.get('mode')??'standard') as EntryMode;
   if (!Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
     return NextResponse.json({ error: 'Choose a supported sport, book, entry format and pick count.' }, { status: 400 });
+  }
+  if(!refreshRequested&&sport!=='NFL'&&params.get('schedule')==='1'){
+    return NextResponse.json(await sportsScheduleStatus(sport));
   }
   const cacheKey = slateCacheKey(sport,book);
   try {
@@ -96,11 +100,14 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       projections:[...picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook).map(pick=>({pick,book:otherBook}))]
         .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
     };
+    let options;
+    try{options=slateOptions(picks,sport,book,count,mode);}
+    catch{return NextResponse.json({status:'generation_error',error:'The generator could not process the cached selections.'},{status:500});}
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
-      ...browse,pickCount: picks.length, options: slateOptions(picks, sport, book, count,mode).map(option=>({
+      ...browse,pickCount: picks.length, options: options.map(option=>({
         ...option,
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
       })),

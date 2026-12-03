@@ -81,3 +81,31 @@ test('the projection pool keeps documented alternates and offered sides, excludi
   assert.equal(picks[0].entryRestriction,undefined);
   assert.equal(picks[1].entryRestriction,'Entry payout unavailable');
 });
+
+test('two entries can share a thin slate without repeating a selection',()=>{
+  const events=fixture('NBA').slice(0,8);
+  const picks=slatePicks(events,'NBA','prizepicks',now).map((pick,index)=>({
+    ...pick,event:index<4?String(index+1):index<6?'8':'9',side:index<4?'Over':'Under',
+  }));
+  const [first,second]=slateOptions(picks,'NBA','prizepicks',4);
+  assert.deepEqual([first.legs.length,second.legs.length],[4,4]);
+  assert.equal(new Set([...first.legs,...second.legs].map(pick=>pick.key)).size,8);
+});
+
+test('all three books ingest additional basketball, baseball and fighter props and reject withdrawn quotes',()=>{
+  for(const [sport,market] of [['NBA','player_steals'],['MLB','batter_singles'],['MMA','player_takedowns']] as const){
+    const [event]=fixture(sport);
+    for(const bookmaker of event.bookmakers){
+      const row=bookmaker.markets[0];
+      row.key=market;
+      if(sport==='MMA')row.outcomes[0].description=event.home_team;
+    }
+    for(const book of BOOKS){
+      assert.equal(slatePicks([event],sport,book,now)[0]?.market,market);
+      const bookmaker=event.bookmakers.find(value=>value.key===book)!;
+      const quote=bookmaker.markets[0].outcomes[0];
+      Object.assign(quote,{last_seen_at:new Date(now-350000).toISOString()});
+      assert.equal(slatePicks([event],sport,book,now).length,0);
+    }
+  }
+});

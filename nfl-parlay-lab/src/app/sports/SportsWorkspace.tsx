@@ -42,6 +42,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [generation,setGeneration]=useState<{endpoint:string;message:string}|null>(null);
   const [paperVersion,setPaperVersion]=useState(0);
   const [saving,setSaving]=useState(false);
+  const [schedule,setSchedule]=useState<{sport:FeedSport;message:string}|null>(null);
   const [paperStatus,setPaperStatus]=useState<{sport:FeedSport;message:string}|null>(null);
   const requestId = useRef(0);
   useEffect(()=>{
@@ -78,8 +79,9 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const canGenerate=options.some(option=>option.legs.length===count);
   const canSave=options.some(option=>option.paperOptionId);
   const generationReason=!feed?'Checking the cached odds.'
-    : feed.status==='empty'||feed.status==='not_configured'?'No PropLine odds snapshot has been cached for this sport.'
+    : feed.status==='empty'||feed.status==='not_configured'?'Odds unavailable. This sport has no cached PropLine board. Demo and Manual projections can generate practice tickets.'
     : feed.status==='stale'?'The cached snapshot is stale. Current pregame odds are required.'
+    : feed.status==='generation_error'?'Generation error. The app could not process the cached board.'
     : feed.status==='unavailable'||!feed.options?'The odds snapshot is unavailable.'
     : `There are not enough current ${bookNames[book]} picks for a ${count}-pick ticket.`;
   const saveReason=book!=='fanduel'?'Paper saving requires standard player projections with a published base payout and verified team eligibility.'
@@ -115,6 +117,21 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     if(source==='propline')void load(endpoint, 'GET');
     return () => { requestId.current++; };
   }, [endpoint,source]);
+  async function checkSchedule(){
+    setSchedule({sport:selected,message:'Checking the public schedule…'});
+    try{
+      const response=await fetch(endpoint+'&schedule=1');
+      if(!response.ok)throw new Error();
+      const result=await response.json();
+      const period=result.window==='day'?'on the checked schedule date':'in the next 14 days';
+      const message=result.state==='offseason'?'MLB’s official calendar shows the offseason. Practice modes are available.'
+        :result.state==='upcoming'?`Public schedule lists ${result.count} upcoming events ${period}. Odds availability is checked separately.`
+        :result.state==='no-upcoming'?`The public schedule lists no upcoming events ${period}.`
+        :result.state==='in-season'?'MLB’s official calendar is outside the offseason. This does not confirm odds availability.'
+        :'Public schedule unavailable. Season status is unconfirmed.';
+      setSchedule({sport:selected,message});
+    }catch{setSchedule({sport:selected,message:'Public schedule unavailable. Season status is unconfirmed.'});}
+  }
   const current = sportWorkspaces.find(workspace => workspace.id === selected)!;
   async function save(choice:{strategy:string;optionId:string}|{selection:string[]}){
     const sport=selected;
@@ -173,6 +190,10 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
         </div>
         {source==='propline'?<>
         {!canGenerate&&<p id="generate-ticket-reason">{generationReason}</p>}
+        {!canGenerate&&selected!=='NFL'&&<div>
+          <button type="button" className="underline" onClick={()=>void checkSchedule()}>Check public schedule</button>
+          {schedule?.sport===selected&&<p role="status">{schedule.message}</p>}
+        </div>}
         {generation?.endpoint===endpoint&&<p role="status">{generation.message}</p>}
         <div className="rounded border p-3 space-y-1">
           <strong>PropLine snapshot</strong>

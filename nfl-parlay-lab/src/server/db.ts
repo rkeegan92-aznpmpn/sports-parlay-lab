@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS sports_practice_tickets (
  mode TEXT NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL,
  stake_cents INTEGER NOT NULL, multiplier REAL NOT NULL, legs_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sports_practice_grades (
+ ticket_id INTEGER PRIMARY KEY REFERENCES sports_practice_tickets(id),
+ graded_at INTEGER NOT NULL, status TEXT NOT NULL, return_cents INTEGER NOT NULL, actuals_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS collector_phases (phase TEXT PRIMARY KEY,status TEXT NOT NULL,checked_at INTEGER NOT NULL,last_success_at INTEGER,messages_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collector_state (
   id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, status TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'capture-and-settle',

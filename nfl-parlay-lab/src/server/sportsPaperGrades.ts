@@ -62,9 +62,9 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
     const distance = stat('went_distance', row => !row.player_name);
     if (completed !== null && completed<=5 && leg.line !== null &&
         (!Number.isInteger(completed) || distance === 1 || leg.line < completed || leg.line > completed + 1)) actual = completed;
-  } else if (Object.hasOwn(book==='fanduel'?statKeys:projectionStats[sport], leg.market)) {
+  } else if (Object.hasOwn(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport], leg.market)) {
     const matchingPlayer = (row: Record<string, unknown>) => name(row.player_name) === name(leg.player) && (!leg.playerId || row.player_id === leg.playerId);
-    const statKey=(book==='fanduel'?statKeys:projectionStats[sport])[leg.market];
+    const statKey=(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport])[leg.market];
     actual = stat(statKey, matchingPlayer);
     if(book!=='fanduel'&&sport==='NFL'&&signedProjection(leg.market)&&actual===null){
       const rows=stats.filter(row=>row.stat_type===statKey&&matchingPlayer(row));
@@ -99,6 +99,12 @@ export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: numbe
     return !contractPush(grade.actual,leg.side,leg.line) && Number(contractHit(grade.actual,leg.side,leg.line)) === grade.hit;
   });
   if(!valid)return pending;
+  return settledSportsPayout(legs,grades,stake,{book,mode,payoutVersion});
+}
+
+/** Apply the saved base schedule after the caller has validated result evidence. */
+export function settledSportsPayout(legs:Pick[],grades:{status:string;hit:0|1|null}[],stake:number,{book='fanduel',mode='standard',payoutVersion}:SportsPaperTerms={}){
+  const pending={status:'pending' as const,returnCents:0,finalized:false};
   if(book==='fanduel')return paperPayout(legs,grades,stake);
   if(payoutVersion!==DFS_PAYOUT_VERSION||grades.some(g=>g.status==='pending')||legs.some(l=>!l.baseDfs||!l.team))return pending;
   const eligible=legs.filter((_,i)=>grades[i].status!=='void'&&(book==='prizepicks'||grades[i].status!=='push'));

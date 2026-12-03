@@ -291,8 +291,20 @@ try:
         expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
         expect(practice.get_by_text('Manual · Entry 1 · $10.00', exact=True)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        for sport in ('NBA','MLB','MMA'):
+            for book in ('FanDuel','PrizePicks','Underdog'):
+                page.goto(f'{base}/sports/{sport.lower()}')
+                page.get_by_label('Book', exact=True).select_option(label=book)
+                page.get_by_role('button', name='Demo mode', exact=True).click()
+                row = practice.locator('details').filter(has_text=re.compile(r'^Demo')).first
+                row.locator('summary').click()
+                row.get_by_role('button', name='Grade with simulated results').click()
+                expect(row).to_contain_text('Practice return $0.00')
+                page.reload()
+                expect(practice.locator('details').filter(has_text=re.compile(r'^Demo.*loss')).first).to_be_visible()
         with fixture_db(db_path) as db:
             assert db.execute("SELECT COUNT(*), SUM(stake_cents) FROM sports_practice_tickets").fetchone() == (16, 16000)
+            assert db.execute("SELECT COUNT(*) FROM sports_practice_grades").fetchone()[0] == 9
             assert db.execute("SELECT COUNT(*) FROM paper_wagers").fetchone()[0] == 13
             assert db.execute("SELECT COUNT(*) FROM request_limits WHERE bucket LIKE 'provider:%'").fetchone()[0] == 0
         browser.close()

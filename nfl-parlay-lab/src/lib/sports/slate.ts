@@ -28,9 +28,13 @@ export function canAddProjection(legs:Pick[],pick:Pick) {
 }
 
 export const hasDifferentTeams=(legs:Pick[])=>new Set(legs.map(leg=>identity(leg.team??''))).size>=2;
+export function sportsbookMarkets(sport:FeedSport){
+  const configured=SPORT_FEEDS[sport].markets.split(',');
+  return sport==='NFL'?configured:[...new Set([...configured,...Object.keys(projectionStats[sport])])];
+}
 
 export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Date.now()): Pick[] {
-  const markets = new Set<string>(SPORT_FEEDS[sport].markets.split(','));
+  const markets = new Set(sportsbookMarkets(sport));
   const picks = new Map<string, Pick>();
   const conflicts = new Set<string>();
   for (const value of array(data)) {
@@ -46,7 +50,7 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
           if (typeof o.name !== 'string' || o.suspended_at || (book==='fanduel' && (typeof o.price !== 'number' || !Number.isFinite(o.price) || Math.abs(o.price)<100))) continue;
           const timestamp = o.last_seen_at ?? m.last_update ?? b.last_update;
           if (typeof timestamp !== 'string' || !(Date.parse(timestamp) <= now && Date.parse(timestamp) >= now - 1_800_000)) continue;
-          if(book!=='fanduel'&&(e.redacted||b.redacted||m.redacted||o.redacted||
+          if((book!=='fanduel'||sport!=='NFL')&&(e.redacted||b.redacted||m.redacted||o.redacted||
             (e.sport_key!=null&&e.sport_key!==SPORT_FEEDS[sport].key&&!(sport==='MMA'&&e.sport_key==='mma_ufc'))||
             !/(Z|[+-]\d\d:\d\d)$/i.test(timestamp)||
             (o.last_seen_at!=null&&m.last_update!=null&&Date.parse(timestamp)!==Date.parse(String(m.last_update)))))continue;
@@ -88,9 +92,8 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
 export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count: number,mode:EntryMode='standard') {
   if (!acceptsEntryCount(book,mode,count)) throw new RangeError('Pick count is outside the entry limits.');
   const available = new Map(picks.filter(pick=>book==='fanduel'||paperProjection(pick)).map(pick => [pick.key, pick]));
-  return PAPER_STRATEGIES.map((label, index) => {
+  const rank=(pool:Pick[],index:number)=>pool.sort((a, b) => {
     // DFS prices are excluded from strategy ranking and payout calculations.
-    const ranked = [...available.values()].sort((a, b) => {
       if (book === 'fanduel') {
         if (index === 0) return a.decimal - b.decimal || a.key.localeCompare(b.key);
         if (index === 1) return Math.abs(a.decimal - 2) - Math.abs(b.decimal - 2) || a.key.localeCompare(b.key);
@@ -99,23 +102,41 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       }
       const preferred=index%2===0?'Over':'Under';
       return Number(b.side===preferred)-Number(a.side===preferred) || a.key.localeCompare(b.key);
-    });
-    const legs: Pick[] = [];
-    const events = new Map<string, number>();
-    const participants = new Set<string>();
-    const teams=new Set<string>();
-    for (const pick of ranked) {
-      const participant = pick.player ? identity(pick.player) : pick.event;
-      const eventCount = events.get(pick.event) ?? 0;
-      if (participants.has(participant) || eventCount >= (book!=='fanduel'||sport==='MMA' ? 1 : 3)) continue;
-      const team=pick.team&&identity(pick.team);
-      if(book!=='fanduel'&&(!team||!canAddProjection(legs,pick)||
-        (legs.length===count-1&&teams.size===1&&teams.has(team))))continue;
-      legs.push(pick);
-      participants.add(participant);
-      if(team)teams.add(team);
-      events.set(pick.event, eventCount + 1);
-      if (legs.length === count) break;
+  });
+  const participant=(pick:Pick)=>pick.player?identity(pick.player):pick.event;
+  const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>participant(leg)===participant(pick))&&
+    legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3)&&
+    (book==='fanduel'||canAddProjection(legs,pick)&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
+  function allocatePair(ranked:Pick[][]){
+    const paired:Pick[][]=[[],[]];
+    // Allocate the first two entries together so the first ranked strategy
+    // cannot consume all of the usable selections from a thin slate.
+    const used=new Set<string>();
+    for(let slot=0;slot<count;slot++){
+      for(const index of [0,1]){
+        const pick=ranked[index].find(candidate=>!used.has(candidate.key)&&fits(paired[index],candidate));
+        if(pick){paired[index].push(pick);used.add(pick.key);}
+      }
+    }
+    return paired;
+  }
+  let paired:Pick[][]=[[],[]];
+  if(sport!=='NFL'){
+    const ranked=[0,1].map(index=>rank([...available.values()],index));
+    paired=allocatePair(ranked);
+    if(paired.some(legs=>legs.length<count)){
+      // Use events that can feed both tickets before spending singletons.
+      const eventDepth=new Map<string,number>();
+      for(const pick of available.values())eventDepth.set(pick.event,(eventDepth.get(pick.event)??0)+1);
+      paired=allocatePair(ranked.map(pool=>pool.sort((a,b)=>eventDepth.get(b.event)!-eventDepth.get(a.event)!)));
+    }
+  }
+  const hasPair=paired.every(legs=>legs.length===count);
+  return PAPER_STRATEGIES.map((label, index) => {
+    const legs:Pick[]=hasPair&&index<2?paired[index]:[];
+    if(!legs.length)for(const pick of rank([...available.values()],index)){
+      if(fits(legs,pick))legs.push(pick);
+      if(legs.length===count)break;
     }
     const complete = legs.length === count;
     if (complete) legs.forEach(pick => available.delete(pick.key));

@@ -42,6 +42,8 @@ export function PracticeBoard({sport,book,mode,count,source}:{
   const [historyError,setHistoryError]=useState<Feedback|null>(null);
   const [message,setMessage]=useState('');
   const [saveStatus,setSaveStatus]=useState<SaveStatus|null>(null);
+  const [grading,setGrading]=useState<number|null>(null);
+  const [gradeError,setGradeError]=useState<{id:number;feedback:Feedback}|null>(null);
   const historyRequest=useRef<AbortController|null>(null);
   const saving=!!saveStatus?.pending;
   const historyUrl=`/api/sports/practice?sport=${sport}&book=${book}`;
@@ -113,6 +115,34 @@ export function PracticeBoard({sport,book,mode,count,source}:{
         :'Could not confirm the practice save. Check your connection and try again.'}});
     }finally{window.clearTimeout(timeout);}
   }
+  async function grade(event:FormEvent<HTMLFormElement>,ticket:History['tickets'][number]){
+    event.preventDefault();
+    const inputs=new FormData(event.currentTarget);
+    const actuals=ticket.legs.map((pick,index)=>{
+      if(ticket.source==='demo')return (pick.line??0)+(pick.side==='Over'?1:-1)*(index===0?-1:1);
+      const value=String(inputs.get(`result-${index}`)??'').trim();
+      return value.toLowerCase()==='void'?null:value?Number(value):NaN;
+    });
+    if(actuals.some(value=>value!==null&&!Number.isFinite(value))){
+      setGradeError({id:ticket.id,feedback:{text:'Enter a numerical result or void for each pick.'}});
+      return;
+    }
+    historyRequest.current?.abort();
+    setGradeError(null);
+    setGrading(ticket.id);
+    try{
+      const response=await fetch('/api/sports/practice',{method:'POST',credentials:'same-origin',redirect:'manual',
+        headers:{'Content-Type':'application/json','X-Parlay-Action':'1'},
+        body:JSON.stringify({action:'grade',sport,book,id:ticket.id,actuals})});
+      const body=(await response.text()).trim();
+      if(!response.ok||body.startsWith('<')){
+        setGradeError({id:ticket.id,feedback:practiceFailure(response,body,'Could not grade the practice ticket.')});
+        return;
+      }
+      setHistory((JSON.parse(body) as {history:History}).history);
+    }catch{setGradeError({id:ticket.id,feedback:{text:'Could not confirm grading. Reload practice history before retrying.'}});}
+    finally{setGrading(null);}
+  }
   return <section aria-label="Practice tickets" className="space-y-4 border-t border-line pt-4">
     <h3 className="font-semibold">{source==='demo'?'Demo mode · simulated projections':'Manual projections · unverified input'}</h3>
     <p className="text-sm">Practice tickets use a separate virtual balance. {source==='demo'?'All demo players, events and lines are fictional.':'Enter your own lines. Pick’em payouts use the unmodified practice schedule.'}</p>
@@ -158,8 +188,19 @@ export function PracticeBoard({sport,book,mode,count,source}:{
     {history&&<p>Practice balance {money(history.availableCents)} · Stake {money(history.stakeCents)}</p>}
     {history?.tickets.length===0&&<p>No practice tickets saved for this sport and book.</p>}
     {history?.tickets.map(ticket=><details key={ticket.id} className="rounded border p-3">
-      <summary>{ticket.source==='demo'?'Demo':'Manual'} · {ticket.label} · {money(ticket.stake_cents)}</summary>
-      <ul className="list-disc pl-5 pt-2">{ticket.legs.map(pick=><li key={pick.key}>{pickText(pick)}</li>)}</ul>
+      <summary>{ticket.source==='demo'?'Demo':'Manual'} · {ticket.label} · {money(ticket.stake_cents)}{ticket.status&&` · ${ticket.status}`}</summary>
+      <ul className="list-disc pl-5 pt-2">{ticket.legs.map((pick,index)=><li key={pick.key}>{pickText(pick)}
+        {ticket.actuals&&` · result ${ticket.actuals[index]??'void'}`}
+      </li>)}</ul>
+      {ticket.status?<p>Practice return {money(ticket.return_cents??0)}</p>:<form className="space-y-2 pt-3" onSubmit={event=>void grade(event,ticket)}>
+        {ticket.source==='manual'&&ticket.legs.map((pick,index)=><label key={pick.key} className="block">
+          Result for {pickText(pick)} <input name={`result-${index}`} required className={field} placeholder="Number or void"/>
+        </label>)}
+        <button type="submit" disabled={grading!==null||saving} className="rounded border px-3 py-2">
+          {grading===ticket.id?'Grading…':ticket.source==='demo'?'Grade with simulated results':'Grade with entered results'}
+        </button>
+      </form>}
+      {gradeError?.id===ticket.id&&<p role="alert">{gradeError.feedback.text} {gradeError.feedback.signIn&&<SignInLink/>}</p>}
     </details>)}
   </section>;
 }
