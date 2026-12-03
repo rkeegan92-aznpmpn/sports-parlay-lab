@@ -4,31 +4,48 @@ import {useEffect,useState} from 'react';
 import {paperLabel} from '@/lib/paper';
 import type {PaperSport} from '@/server/sportsPaperGrades';
 import type {sportsPaperHistory} from '@/server/sportsPaper';
+import type {Book} from '@/lib/sports/slate';
 
 type History=ReturnType<typeof sportsPaperHistory>;
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const bookNames={fanduel:'FanDuel',prizepicks:'PrizePicks',underdog:'Underdog'};
 
-export function SportsPaperHistory({sport,version}:{sport:PaperSport;version:number}){
+export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:Book;version:number}){
   const [history,setHistory]=useState<History|null>(null);
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
-  const endpoint=`/api/sports/paper?sport=${sport}`;
+  const endpoint=`/api/sports/paper?sport=${sport}&book=${book}`;
   useEffect(()=>{
     const controller=new AbortController();
-    void fetch(endpoint,{signal:controller.signal}).then(async response=>{
+    const load=()=>void fetch(endpoint,{signal:controller.signal}).then(async response=>{
       if(!response.ok)throw new Error();
-      setHistory(await response.json());
+      const result=await response.json() as History;
+      if(controller.signal.aborted)return;
+      setHistory(result);
     }).catch(()=>{if(!controller.signal.aborted)setStatus('Paper history unavailable.');});
+    load();
     return ()=>controller.abort();
   },[endpoint,version]);
+  useEffect(()=>{
+    if(book==='fanduel'||!history?.wagers.some(wager=>!wager.finalized))return;
+    const controller=new AbortController();
+    const timer=setInterval(()=>void fetch(endpoint,{signal:controller.signal}).then(async response=>{
+      if(!response.ok)return;
+      const result=await response.json() as History;
+      if(controller.signal.aborted)return;
+      const byId=new Map(result.wagers.map(wager=>[wager.id,wager]));
+      setHistory(previous=>previous&&{...previous,availableCents:result.availableCents,
+        wagers:previous.wagers.map(wager=>byId.get(wager.id)??wager)});
+    }).catch(()=>{}),30_000);
+    return ()=>{clearInterval(timer);controller.abort();};
+  },[endpoint,book,history]);
 
   async function check(action:'grade'|'more'){
     setBusy(true);
     setStatus('');
     try{
       const response=action==='grade'
-        ? await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,sport})})
+        ? await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,sport,book})})
         : await fetch(`${endpoint}&before=${history?.nextBefore}`);
       const result=await response.json() as History & {grading?:{providerErrors:string[]};error?:string};
       if(!response.ok)throw new Error(result.error);
@@ -39,7 +56,7 @@ export function SportsPaperHistory({sport,version}:{sport:PaperSport;version:num
   }
 
   return <section id="paper-ticket-history" aria-label={`${sport} paper history`} className="rounded-lg border p-5 space-y-3">
-    <h2 className="text-xl font-semibold">{sport} paper tickets</h2>
+    <h2 className="text-xl font-semibold">{book==='fanduel'?sport:`${sport} ${bookNames[book]}`} paper tickets</h2>
     {history&&<p>Shared virtual funds available {money(history.availableCents)} · Stake per ticket {money(history.stakeCents)}</p>}
     <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('grade')}>Check paper results</button>
     {status&&<p role="status">{status}</p>}

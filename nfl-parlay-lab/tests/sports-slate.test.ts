@@ -9,11 +9,11 @@ const market: Record<FeedSport, string> = { NFL: 'player_pass_yds', NBA: 'player
 
 function fixture(sport: FeedSport) {
   return Array.from({length: 32}, (_, i) => ({
-    id: i + 1, home_team: `Home ${i}`, away_team: `Away ${i}`,
+    id: i + 1, home_team: `Home ${i}`, away_team: `Away ${i}`, mlb_game_pk:i+1,
     commence_time: new Date(now + 3600_000).toISOString(),
     bookmakers: BOOKS.map(book => ({ key: book, markets: [{
       key: sport==='MMA'&&book!=='fanduel'?'player_significant_strikes':market[sport], last_update: timestamp,
-      outcomes: [{name: 'Over', description: sport === 'MMA' ? (book==='fanduel'?'':`Home ${i}`) : `Athlete ${i}`, point: 2.5, price: book === 'prizepicks' ? 100 : -110,player_team:`Home ${i}`,dfs_odds_type:'standard',payout_multiplier:1}],
+      outcomes: [{name: 'Over', description: sport === 'MMA' ? (book==='fanduel'?'':`Home ${i}`) : `Athlete ${i}`, point: 2.5, price: book === 'prizepicks' ? 100 : -110,player_team:`Home ${i}`,player_id:`mlb:${i+1}`,dfs_odds_type:'standard',payout_multiplier:1}],
     }] })),
   }));
 }
@@ -46,16 +46,38 @@ test('live, expired, suspended and duplicated quotes cannot supply missing picks
 });
 
 test('DFS omits restricted sides and withholds base payouts for modified projections',()=>{
-  const data=fixture('NBA').slice(0,3);
+  const data=fixture('NBA').slice(0,4);
   const first=data[0].bookmakers.find(b=>b.key==='prizepicks')!.markets[0].outcomes[0];
   Object.assign(first,{name:'Under',allowed_wager_types:'over'});
-  assert.equal(slatePicks(data,'NBA','prizepicks',now).length,2);
+  assert.equal(slatePicks(data,'NBA','prizepicks',now).length,3);
   const boost=data[1].bookmakers.find(b=>b.key==='prizepicks')!.markets[0].outcomes[0];
   boost.dfs_odds_type='demon';
   const picks=slatePicks(data,'NBA','prizepicks',now);
-  assert.equal(slateOptions(picks,'NBA','prizepicks',2)[0].baseMultiplier,null);
+  assert.equal(picks.find(p=>p.tier==='demon')?.entryRestriction,'Entry payout unavailable');
+  assert.equal(slateOptions(picks,'NBA','prizepicks',2)[0].baseMultiplier,3);
   const sameTeam=picks.map(p=>({...p,team:'Same team'}));
   assert.equal(slateOptions(sameTeam,'NBA','prizepicks',2)[0].legs.length,0);
   const samePlayer=picks.map(p=>({...p,playerId:'same-id'}));
   assert.equal(slateOptions(samePlayer,'NBA','prizepicks',2)[0].legs.length,0);
+});
+
+test('the projection pool keeps documented alternates and offered sides, excluding withdrawn and ambiguous rows',()=>{
+  const [game]=fixture('NBA');
+  const book=game.bookmakers.find(b=>b.key==='prizepicks')!;
+  const primary=book.markets[0].outcomes[0];
+  const outcomes=[
+    {...primary,name:'Under'},
+    {...primary,name:'Over',point:4.5,dfs_odds_type:'demon'},
+    {...primary,name:'Under',point:4.5,dfs_odds_type:'demon',allowed_wager_types:'over'},
+    {...primary,point:8.5,last_seen_at:new Date(now-600_000).toISOString()},
+    {...primary,point:9.5,suspended_at:timestamp},
+    {...primary,point:10.5,redacted:true},
+    {...primary,point:11.5},
+    {...primary,point:11.5,player_team:game.away_team},
+  ];
+  const data=[{...game,bookmakers:[{...book,markets:[{...book.markets[0],key:'player_steals',outcomes}]}]}];
+  const picks=slatePicks(data,'NBA','prizepicks',now);
+  assert.deepEqual(picks.map(pick=>[pick.side,pick.line,pick.tier]),[['Under',2.5,'standard'],['Over',4.5,'demon']]);
+  assert.equal(picks[0].entryRestriction,undefined);
+  assert.equal(picks[1].entryRestriction,'Entry payout unavailable');
 });

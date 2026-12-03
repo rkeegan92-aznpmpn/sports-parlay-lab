@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import type Database from 'better-sqlite3';
-import {slateOptions,slatePicks,type Pick,type Book} from '../lib/sports/slate.ts';
+import {canAddProjection,hasDifferentTeams,slateCacheKey,slateOptions,slatePicks,type Pick,type Book} from '../lib/sports/slate.ts';
 import {PAPER_STRATEGIES,type PaperOutcome,type PaperStrategy} from '../lib/paper.ts';
-import type {EntryMode} from '../lib/sports/dfs.ts';
+import {DFS_PAYOUT_VERSION,dfsMultiplier,type EntryMode} from '../lib/sports/dfs.ts';
 import {PaperError,recordPaperWager,paperStakeCents} from './paper.ts';
 import {pendingSportsGrade,snapshotPaperSport,type PaperSport} from './sportsPaperGrades.ts';
 import type {LegGrade} from './savedGrades.ts';
@@ -14,20 +14,35 @@ export const sportsPaperOptionId = (sport: PaperSport, option: SnapshotOption,bo
   book==='fanduel'?digest([sport,option.label,option.legs.map(l=>[l.key,l.kickoff,'odds' in l ? l.odds : null]).sort()])
     :digest([sport,book,mode,option.label,option.baseMultiplier,option.legs.map(l=>[l.key,l.kickoff,l.team,l.playerId,l.baseDfs]).sort()]);
 
-export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: number,optionId: string,now=Date.now(),book:Book='fanduel',mode:EntryMode='standard') {
+export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: number,optionId: string,now=Date.now(),book:Book='fanduel',mode:EntryMode='standard',selection?:string[]) {
   const started=Date.now();
   return db.transaction(()=>{
-    const strategy=book==='fanduel'?PAPER_STRATEGIES.find(value=>value===label):PAPER_STRATEGIES.find((_,i)=>label===`Entry ${i+1}`);
+    const strategy=selection?PAPER_STRATEGIES[0]:book==='fanduel'?PAPER_STRATEGIES.find(value=>value===label):PAPER_STRATEGIES.find((_,i)=>label===`Entry ${i+1}`);
     if(!strategy)throw new PaperError('Choose a current paper option.');
-    const slateKey=`sports:${sport}:${optionId}`;
+    const slateKey=`sports:${sport}:${selection?digest([book,mode,[...selection].sort()]):optionId}`;
     const existing=db.prepare('SELECT id FROM paper_wagers WHERE slate_key=? AND strategy=?').get(slateKey,strategy) as {id:number}|undefined;
     if(existing)return {id:existing.id,created:false};
-    const row=db.prepare('SELECT value FROM cache WHERE key=?').get(`sports-slate:v1:${sport}`) as {value:string}|undefined;
-    const snapshot=row ? JSON.parse(row.value) as {data:unknown} : null;
+    const select=db.prepare('SELECT value FROM cache WHERE key=?');
+    const row=(select.get(slateCacheKey(sport,book))??select.get(slateCacheKey(sport,'fanduel'))) as {value:string}|undefined;
+    const snapshot=row ? JSON.parse(row.value) as {data:unknown;fetchedAt:string} : null;
+    if(book!=='fanduel'&&(!snapshot||!(Math.abs(now-Date.parse(snapshot.fetchedAt))<1_800_000))) {
+      throw new PaperError('The projection snapshot has expired.');
+    }
     const picks=slatePicks(snapshot?.data,sport,book,now);
-    const option=slateOptions(picks,sport,book,count,mode).find(o=>o.label===label);
+    let option:SnapshotOption|undefined;
+    if(selection&&book!=='fanduel'){
+      const byKey=new Map(picks.map(pick=>[pick.key,pick]));
+      const legs:Pick[]=[];
+      for(const key of [...selection].sort()){
+        const pick=byKey.get(key);
+        if(!pick||!canAddProjection(legs,pick))throw new PaperError('Choose current eligible projections from different events and players.');
+        legs.push(pick);
+      }
+      if(legs.length!==count||!hasDifferentTeams(legs))throw new PaperError('Choose the required number of picks across at least two teams.');
+      option={label,legs:legs.map(({odds,decimal,...pick})=>pick),theoreticalDecimal:null,baseMultiplier:dfsMultiplier(book,mode,count),missing:null};
+    }else option=slateOptions(picks,sport,book,count,mode).find(o=>o.label===label);
     const payout=option?.theoreticalDecimal??option?.baseMultiplier;
-    if(!option || !payout || sportsPaperOptionId(sport,option,book,mode)!==optionId) {
+    if(!option || !payout || (!selection&&sportsPaperOptionId(sport,option,book,mode)!==optionId)) {
       throw new PaperError('This option has changed or expired. Reload the PropLine snapshot before saving.');
     }
     const legs=option.legs as Pick[];
@@ -42,16 +57,18 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     const kickoff=new Date(Math.min(...legs.map(l=>Date.parse(l.kickoff))));
     const id=recordPaperWager(db,{key:slateKey,season:kickoff.getUTCFullYear(),week:0,date:kickoff.toISOString().slice(0,10)},
       strategy,storageSport,'manual',now,payout,legs,
-      {sport,strategy,label,source:'propline',book,mode,...(book==='fanduel'?{decimal:payout}:{baseMultiplier:payout,payoutVersion:1}),legs},legs.map(pendingSportsGrade));
+      {sport,strategy,label,source:'propline',book,mode,...(book==='fanduel'?{decimal:payout}:{baseMultiplier:payout,payoutVersion:DFS_PAYOUT_VERSION}),legs},legs.map(pendingSportsGrade));
     return {id,created:true};
   }).immediate();
 }
 
-export function sportsPaperHistory(db: Db,sport:PaperSport,before?:number){
+export function sportsPaperHistory(db: Db,sport:PaperSport,before?:number,book?:Book){
   const rows=db.prepare(`SELECT w.id,w.strategy,w.created_at,w.stake_cents,w.theoretical_decimal,w.legs_json,w.ticket_json,
     s.status,s.return_cents,g.legs_json AS grades_json,g.finalized,g.checked_at
     FROM paper_wagers w JOIN paper_settlements s ON s.wager_id=w.id JOIN paper_ticket_grades g ON g.ticket_id=w.id
-    WHERE w.sport=? AND (? IS NULL OR w.id<?) ORDER BY w.id DESC LIMIT 51`).all(snapshotPaperSport(sport),before??null,before??null) as {
+    WHERE w.sport=? AND (? IS NULL OR w.id<?)
+      AND (? IS NULL OR COALESCE(json_extract(w.ticket_json,'$.book'),'fanduel')=?)
+    ORDER BY w.id DESC LIMIT 51`).all(snapshotPaperSport(sport),before??null,before??null,book??null,book??null) as {
       id:number;strategy:PaperStrategy;created_at:number;stake_cents:number;theoretical_decimal:number;legs_json:string;ticket_json:string;
       status:PaperOutcome;return_cents:number;grades_json:string;finalized:number;checked_at:number;
     }[];

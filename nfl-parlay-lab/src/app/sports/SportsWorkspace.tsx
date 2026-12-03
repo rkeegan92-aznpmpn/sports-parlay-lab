@@ -4,11 +4,13 @@ import Link from 'next/link';
 import { BOOKS, type Book, type FeedSport, type slateOptions } from '@/lib/sports/slate';
 import { useEffect, useRef, useState } from 'react';
 import {SportsPaperHistory} from './SportsPaperHistory';
+import {ProjectionBoard,type Projection} from './ProjectionBoard';
 import {entryLimits,type EntryMode} from '@/lib/sports/dfs';
 import {sportWorkspaces,sportsDashboard} from '@/lib/sports/workspaces';
 const bookNames: Record<Book, string> = {fanduel:'FanDuel', prizepicks:'PrizePicks', underdog:'Underdog'};
 type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
-type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string};
+type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
+  projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[]};
 
 export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [previewSport, setPreviewSport] = useState<FeedSport>('NFL');
@@ -67,13 +69,13 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     return () => { requestId.current++; };
   }, [endpoint]);
   const current = sportWorkspaces.find(workspace => workspace.id === selected)!;
-  async function save(option:Option){
+  async function save(choice:{strategy:string;optionId:string}|{selection:string[]}){
     const sport=selected;
     setSaving(true);
     setPaperStatus(null);
     try{
       const response=await fetch('/api/sports/paper',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'save',sport,book,mode,count,strategy:option.label,optionId:option.paperOptionId})});
+        body:JSON.stringify({action:'save',sport,book,mode,count,...choice})});
       const result=await response.json();
       if(!response.ok)throw new Error(result.error);
       setPaperVersion(n=>n+1);
@@ -135,18 +137,23 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <h3 className="font-semibold">{option.label}</h3>
           {option.missing ? <p>{option.missing}</p> : <ul className="list-disc pl-5">
             {option.legs.map(pick => <li key={pick.key}>
-              {pick.player || pick.matchup} · {pick.market.replaceAll('_', ' ')} · {pick.side}{pick.line !== null && ` ${pick.line}`}
+              {pick.player || pick.matchup} · {pick.market.replaceAll('_', ' ')} · {book==='fanduel'?pick.side:pick.side==='Over'?'Higher':'Lower'}{pick.line !== null && ` ${pick.line}`}
             </li>)}
           </ul>}
           {option.theoreticalDecimal !== null && <p>Theoretical combined price {option.theoreticalDecimal.toFixed(2)}×</p>}
           {option.baseMultiplier!==null&&<p>Published base return with all picks correct {option.baseMultiplier}×</p>}
-          {option.paperOptionId&&<button type="button" className="rounded border px-3 py-1" disabled={saving} onClick={()=>void save(option)}>Save Paper Ticket</button>}
+          {option.paperOptionId&&<button type="button" className="rounded border px-3 py-1" disabled={saving}
+            onClick={()=>void save({strategy:option.label,optionId:option.paperOptionId!})}>Save Paper Ticket</button>}
         </article>)}
         {!sport && (
           <Link href={current.href} className="inline-block rounded bg-blue-700 px-4 py-2 text-white">Open {selected} Parlay Lab</Link>
         )}
       </section>
-      <SportsPaperHistory key={selected} sport={selected} version={paperVersion}/>
+      {book!=='fanduel'&&<ProjectionBoard key={endpoint} book={book} mode={mode} count={count}
+        projections={feed?.projections??[]} coverage={feed?.coverage??'unverified'}
+        missingMarkets={feed?.missingMarkets??[]} unsupportedMarkets={feed?.unsupportedMarkets??[]}
+        saving={saving} onSave={selection=>void save({selection})}/>}
+      <SportsPaperHistory key={`${selected}:${book}`} sport={selected} book={book} version={paperVersion}/>
     </main>
   );
 }

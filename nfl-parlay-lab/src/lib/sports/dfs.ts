@@ -1,6 +1,11 @@
 export const ENTRY_MODES=['standard','flex'] as const;
 export type EntryMode=typeof ENTRY_MODES[number];
 export type DfsBook='prizepicks'|'underdog';
+export const DFS_PAYOUT_VERSION=1;
+export const DFS_RULES={
+  prizepicks:{url:'https://www.prizepicks.com/help-center/payouts',date:'October 19, 2026'},
+  underdog:{url:'https://help.underdogsports.com/en/articles/13780101-pick-em-standard-flex-entry-payouts',date:'September 25, 2026'},
+};
 export const entryLimits=(book:'fanduel'|DfsBook,mode:EntryMode='standard')=>({
   min:book==='fanduel'?4:book==='underdog'&&mode==='flex'?3:2,max:book==='prizepicks'?6:8,
 });
