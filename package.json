@@ -7,7 +7,7 @@
   "scripts": {
     "postinstall": "npm ci --include=dev --prefix nfl-parlay-lab",
     "dev": "npm --prefix nfl-parlay-lab run dev -- --hostname 0.0.0.0 --port 3000",
-    "start": "npm --prefix nfl-parlay-lab run start -- --hostname 0.0.0.0 --port 3000",
+    "start": "npm --prefix nfl-parlay-lab run start",
     "codespace:start": "node scripts/codespace-start.mjs",
     "build": "npm --prefix nfl-parlay-lab run build",
     "test": "node --test scripts/*.test.mjs && npm --prefix nfl-parlay-lab run test",

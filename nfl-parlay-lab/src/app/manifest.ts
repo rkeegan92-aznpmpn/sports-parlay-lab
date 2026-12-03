@@ -2,19 +2,20 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'NFL Parlay Lab',
+    name: 'Sports Parlay Lab',
     short_name: 'Parlay Lab',
-    description: 'NFL player-prop research and parlay ticket builder. Not betting advice.',
+    description: 'Sports projection research and practice paper tickets.',
     id: '/',
-    start_url: '/',
+    start_url: '/sports',
     scope: '/',
     display: 'standalone',
     background_color: '#0b1220',
     theme_color: '#0b1220',
     orientation: 'any',
     icons: [
-      { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
-      { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'maskable' },
+      { src: '/pwa-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   };
 }

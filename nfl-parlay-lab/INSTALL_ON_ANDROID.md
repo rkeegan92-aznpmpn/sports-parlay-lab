@@ -1,18 +1,22 @@
-# Install NFL Parlay Lab on Android
+# Install Sports Parlay Lab on Android
 
 This Next.js app includes a web app manifest, app icon, and standalone display settings for Android home-screen installation.
 
 ## Prerequisite: persistent hosting
-A Codespaces forwarded-port URL is temporary. Deploy the **server-side Next.js app** to a stable HTTPS host that supports Node.js and persistent storage as required by the existing app. Keep the FanDuel API key in server-side environment variables only. Never embed the key in the PWA or client bundle.
+A forwarded-port preview depends on its host staying available. The hosted app needs a Node 22 service, a persistent volume for SQLite, and a stable HTTPS origin. Railway's Free plan includes a persistent volume and HTTPS subdomain, with a small monthly usage allowance. The service can sleep or stop when it reaches that allowance. [Railway Free plan](https://docs.railway.com/pricing/free-plan)
+
+Build from the repository root with `npm ci && npm run build` and start with `npm start`. Next uses the port supplied in `PORT`. Mount the volume at `/data`, set `DB_PATH=/data/parlay.db` and `REQUIRE_PERSISTENT_DB=1`, and use one replica. Restore the existing database from a consistent SQLite backup before opening the new deployment to writes. Keep the source database and its credentials in place through verification.
+
+Set `PARLAY_CACHE_ONLY=1`, use the exact HTTPS origin for `PARLAY_PUBLIC_ORIGIN`, and store the existing administrator password and provider keys in the host's private environment. The developer tunnel's loopback rewrite settings belong to the local preview. Standard hosted HTTPS uses the configured public origin directly.
 
 ## Install
 1. Open the deployed HTTPS URL in Chrome on your Samsung phone.
 2. Open Chrome's menu and select **Install app** (or **Add to Home screen**, depending on Chrome's installability assessment).
-3. Launch **NFL Parlay Lab** from the home screen.
+3. Launch **Sports Parlay Lab** from the home screen. It opens the Sports dashboard.
 
 ## Verification
-- Check that `/manifest.webmanifest` responds and the browser loads `/icon.svg`.
+- Check that `/manifest.webmanifest` responds and the browser loads the 192px, 512px, and maskable PNG icons.
 - Verify standalone launch, mobile layouts, API calls, and app refresh on Android.
-- Check that app installation is actually offered in Chrome; SVG icons may not meet every browser's install-prompt requirements. If not, add 192x192 and 512x512 PNG icons and reference them in the manifest.
+- Check that app installation is offered in Chrome on the deployed HTTPS origin.
 - Do not cache betting odds, API responses, or authenticated pages offline; odds and injuries require current network data.
 - Do not claim the app is deployed or installable until verified on the real HTTPS deployment.

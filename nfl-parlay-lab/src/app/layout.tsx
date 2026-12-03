@@ -2,9 +2,9 @@ import './globals.css';
 import type { Metadata, Viewport } from 'next';
 import {SportsNavigation} from './components/SportsNavigation';
 export const metadata: Metadata = {
-  title: 'NFL Parlay Lab',
-  description: 'NFL player-prop research tool. Not betting advice.',
-  applicationName: 'NFL Parlay Lab',
+  title: 'Sports Parlay Lab',
+  description: 'Sports projection research and practice paper tickets.',
+  applicationName: 'Sports Parlay Lab',
   manifest: '/manifest.webmanifest',
   icons: { icon: '/icon.svg' },
   appleWebApp: { capable: true, title: 'Parlay Lab', statusBarStyle: 'black-translucent' },
