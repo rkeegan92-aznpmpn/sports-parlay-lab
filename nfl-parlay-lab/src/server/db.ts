@@ -76,10 +76,22 @@ ${FORECAST_TABLE}
 ${PAPER_SCHEMA}`;
 let db: Database.Database | undefined;
 export function getDb() {
-  if (!db) {
-    const file = databaseFile();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    db = new Database(file); db.pragma('journal_mode = WAL'); db.pragma('busy_timeout = 5000'); db.exec(SCHEMA);
+  if (db) return db;
+  const file = databaseFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const connection = new Database(file);
+  try {
+    initializeDatabase(connection);
+    db = connection;
+    return db;
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
+function initializeDatabase(db: Database.Database) {
+    db.pragma('busy_timeout = 5000'); db.pragma('journal_mode = WAL'); db.exec(SCHEMA);
     ensurePaperStake(db as never);
     const gradeColumns=db.pragma('table_info(saved_ticket_grades)') as {name:string}[];
     if(!gradeColumns.some(c=>c.name==='finalized'))db.exec('ALTER TABLE saved_ticket_grades ADD COLUMN finalized INTEGER NOT NULL DEFAULT 0');
@@ -98,16 +110,16 @@ export function getDb() {
         !columns.some((column) => column.name === 'history_source')) {
       const names = new Set(columns.map((column) => column.name));
       db.transaction(() => {
-        db!.exec('ALTER TABLE forecast_snapshots RENAME TO forecast_snapshots_legacy');
-        db!.exec(FORECAST_TABLE);
+        db.exec('ALTER TABLE forecast_snapshots RENAME TO forecast_snapshots_legacy');
+        db.exec(FORECAST_TABLE);
         const value = (name: string, fallback: string) => names.has(name) ? name : fallback;
-        db!.exec(`INSERT INTO forecast_snapshots
+        db.exec(`INSERT INTO forecast_snapshots
           (id, model_version, snapshot_ts, kickoff_ts, season, player, history_player_id, history_source, team, opp, pos, market, side, line, odds, odds_at, p, market_p, market_p_source, hit)
           SELECT id, ${value('model_version', "'legacy-unversioned'")}, snapshot_ts, kickoff_ts, season, player,
           ${value('history_player_id', "''")}, ${value('history_source', "'legacy-unverified'")},
           team, opp, pos, market, side, line, odds, odds_at, p, market_p, market_p_source, hit
           FROM forecast_snapshots_legacy`);
-        db!.exec('DROP TABLE forecast_snapshots_legacy');
+        db.exec('DROP TABLE forecast_snapshots_legacy');
       })();
     }
     const forecastColumns = db.pragma('table_info(forecast_snapshots)') as { name: string }[];
@@ -123,6 +135,4 @@ export function getDb() {
     }
     if (!known.has('result_kickoff_ts')) db.exec("UPDATE forecast_snapshots SET legacy_hit=COALESCE(legacy_hit,hit),hit=NULL,settlement_status='pending',settlement_reason='requires-actual-kickoff-verification' WHERE hit IS NOT NULL AND result_source IS NOT NULL AND (result_date IS NULL OR date(snapshot_ts/1000,'unixepoch')>=result_date)");
     if (!known.has('legacy_hit')) db.exec("UPDATE forecast_snapshots SET legacy_hit=hit,hit=NULL,settlement_status='pending',settlement_reason='requires-final-result-reverification' WHERE hit IS NOT NULL AND result_source IS NULL");
-  }
-  return db;
 }

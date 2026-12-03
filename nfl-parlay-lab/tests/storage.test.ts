@@ -1,6 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { databaseFile } from '../src/server/storage.ts';
+import Database from 'better-sqlite3';
+import { getDb } from '../src/server/db.ts';
+
+test('failed initialization stays unready on repeated database opens', async () => {
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const folder=mkdtempSync(join(tmpdir(),'parlay-failed-init-'));
+  const file=join(folder,'parlay.db');
+  const previousPath=process.env.DB_PATH;
+  const previousPersistent=process.env.REQUIRE_PERSISTENT_DB;
+  try {
+    const existing=new Database(file);
+    existing.exec('CREATE TABLE fixture (id INTEGER); CREATE INDEX request_limits ON fixture (id)');
+    existing.close();
+    process.env.DB_PATH=file;
+    process.env.REQUIRE_PERSISTENT_DB='0';
+    assert.throws(()=>getDb(),/index named request_limits/);
+    assert.throws(()=>getDb(),/index named request_limits/);
+  } finally {
+    if(previousPath===undefined)delete process.env.DB_PATH;
+    else process.env.DB_PATH=previousPath;
+    if(previousPersistent===undefined)delete process.env.REQUIRE_PERSISTENT_DB;
+    else process.env.REQUIRE_PERSISTENT_DB=previousPersistent;
+    rmSync(folder,{recursive:true,force:true});
+  }
+});
 
 test('persistent deployments reject implicit, relative and temporary database paths', () => {
   for (const DB_PATH of [undefined, './data/parlay.db', '/tmp/parlay.db', '/var/tmp/parlay.db', ':memory:', '/var/data/../../tmp/parlay.db']) {
