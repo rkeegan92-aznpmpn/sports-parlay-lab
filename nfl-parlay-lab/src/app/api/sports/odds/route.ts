@@ -1,6 +1,7 @@
 import {meteredFetch} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
-import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
+import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
+import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
 import { PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
@@ -9,31 +10,36 @@ import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts'
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-type Snapshot = { fetchedAt: string; data: unknown[]; quotaRemaining: string | null };
+type Snapshot = { fetchedAt: string; data: unknown[]; quotaRemaining: string | null; missingMarkets?:string[] };
 const TTL_MS = 30 * 60 * 1000;
-const pending = new Map<FeedSport, Promise<Snapshot>>();
+const pending = new Map<string, Promise<Snapshot>>();
 
-async function refresh(sport: FeedSport, key: string, cacheKey: string): Promise<Snapshot> {
-  const existing = pending.get(sport);
+async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: string): Promise<Snapshot> {
+  const existing = pending.get(cacheKey);
   if (existing) return existing;
   const work = (async () => {
     const config = SPORT_FEEDS[sport];
     const url = new URL(`${PROPLINE_BASE}/sports/${config.key}/odds`);
-    url.search = new URLSearchParams({ markets: config.markets, bookmakers: BOOKS.join(','), max_age: '1800' }).toString();
+    const markets=book==='fanduel'?config.markets:[...Object.keys(projectionStats[sport]),...researchMarkets[sport]].join(',');
+    // Bulk odds returns the full event array. Alternate lines ride their base market.
+    url.search = new URLSearchParams({ markets, bookmakers: book==='fanduel'?BOOKS.join(','):'prizepicks,underdog', max_age: '1800' }).toString();
     const response = await meteredFetch(getDb(),'propline',key)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
     if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
     const data: unknown = await response.json();
     if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new Error('Provider returned an invalid snapshot.');
-    const snapshot = { fetchedAt: new Date().toISOString(), data, quotaRemaining: response.headers.get('x-daily-remaining') };
+    const missing=new Set(response.headers.get('x-propline-missing-markets')?.split(',').map(value=>value.trim()));
+    const quota=response.headers.get('x-daily-remaining');
+    const snapshot = { fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
+      missingMarkets:markets.split(',').filter(market=>missing.has(market)) };
     getDb().prepare('INSERT INTO cache (key,value,fetched_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at')
       .run(cacheKey, JSON.stringify(snapshot), Date.parse(snapshot.fetchedAt));
     return snapshot;
   })();
-  pending.set(sport, work);
+  pending.set(cacheKey, work);
   try {
     return await work;
   } finally {
-    pending.delete(sport);
+    pending.delete(cacheKey);
   }
 }
 
@@ -46,30 +52,41 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
   if (!Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
     return NextResponse.json({ error: 'Choose a supported sport, book, entry format and pick count.' }, { status: 400 });
   }
-  const cacheKey = `sports-slate:v1:${sport}`;
+  const cacheKey = slateCacheKey(sport,book);
   try {
-    const row = getDb().prepare('SELECT value FROM cache WHERE key=?').get(cacheKey) as {value: string} | undefined;
+    const select=getDb().prepare('SELECT value FROM cache WHERE key=?');
+    const full=select.get(cacheKey);
+    const row = (full??select.get(slateCacheKey(sport,'fanduel'))) as {value: string} | undefined;
     let snapshot = row ? JSON.parse(row.value) as Snapshot : null;
     const fresh = !!snapshot && Date.now() - Date.parse(snapshot.fetchedAt) < TTL_MS;
     const key = process.env.PROPLINE_API_KEY?.trim();
     let status = fresh ? 'cached' : snapshot ? 'stale' : key ? 'empty' : 'not_configured';
     let error: string | undefined;
-    if (refreshRequested && !fresh && process.env.PARLAY_CACHE_ONLY==='1') {
+    if (refreshRequested && (!fresh||!full) && process.env.PARLAY_CACHE_ONLY==='1') {
       error='Provider refresh is disabled in cache-only mode.';
-    } else if (refreshRequested && !fresh && key) {
+    } else if (refreshRequested && (!fresh||!full) && key) {
       try {
-        snapshot = await refresh(sport, key, cacheKey);
+        snapshot = await refresh(sport, book, key, cacheKey);
         status = 'updated';
       } catch {
         status = 'unavailable';
         error = 'PropLine refresh failed. The previous snapshot was retained.';
       }
     }
-    const picks = slatePicks(snapshot?.data, sport, book);
+    const active=snapshot&&Date.now()-Date.parse(snapshot.fetchedAt)<TTL_MS;
+    const picks = slatePicks(book==='fanduel'||active?snapshot?.data:null, sport, book);
+    const otherBook=book==='prizepicks'?'underdog':'prizepicks';
+    const browse=book==='fanduel'?{}:{
+      coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
+      missingMarkets:snapshot?.missingMarkets??[],
+      unsupportedMarkets:researchMarkets[sport],
+      projections:[...picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook).map(pick=>({pick,book:otherBook}))]
+        .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
+    };
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
-      pickCount: picks.length, options: slateOptions(picks, sport, book, count,mode).map(option=>({
+      ...browse,pickCount: picks.length, options: slateOptions(picks, sport, book, count,mode).map(option=>({
         ...option,
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
       })),

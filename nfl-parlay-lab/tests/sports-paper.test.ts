@@ -167,3 +167,44 @@ test('published DFS payouts grade Flex losses, ties and refunds without treating
     assert.equal(sportsPaperReturn(legs,outcomes(actuals),1000,{...prize,payoutVersion:99}).status,'pending');
   }finally{db.close();}
 });
+
+test('custom Higher and Lower paper picks are isolated by platform and settle in the background cycle',async()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  try{
+    const {data}=fixture(db,'NBA');
+    const board=data.slice(0,3).map((game,index)=>({
+      ...game,bookmakers:['prizepicks','underdog'].map(key=>({key,markets:[{
+        key:'player_steals',last_update:new Date(now-1000).toISOString(),outcomes:[{
+          name:index===0?'Under':'Over',description:`Athlete ${index}`,point:1.5,
+          player_team:game.home_team,dfs_odds_type:'standard',payout_multiplier:index===2?0.8:1,
+        }],
+      }]})),
+    }));
+    db.prepare('INSERT INTO cache VALUES (?,?,?)').run('sports-slate:dfs-v1:NBA',JSON.stringify({data:board,fetchedAt:new Date(now).toISOString()}),now);
+    const picks=slatePicks(board,'NBA','underdog',now);
+    const keys=picks.slice(0,2).map(pick=>pick.key);
+    assert.throws(()=>saveSportsWager(db,'NBA','Custom entry',2,'',now,'underdog','standard',[keys[0],picks[2].key]),/current eligible/);
+    for(const book of ['prizepicks','underdog'] as const){
+      const saved=saveSportsWager(db,'NBA','Custom entry',2,'',now,book,'standard',keys);
+      assert.deepEqual(saveSportsWager(db,'NBA','Custom entry',2,'',now,book,'standard',[...keys].reverse()),{id:saved.id,created:false});
+      assert.equal(sportsPaperHistory(db,'NBA',undefined,book).wagers.length,1);
+    }
+    assert.equal(sportsPaperHistory(db,'NBA',undefined,'fanduel').wagers.length,0);
+    const finalAt=now+3600_000*3;
+    for(const [index,game] of board.slice(0,2).entries()){
+      const result={...game,status:'final',stats:[{player_name:`Athlete ${index}`,stat_type:'steals',stat_value:index*2}]};
+      db.prepare('INSERT INTO cache VALUES (?,?,?)').run(`sports-paper-stats:v1:NBA:${game.id}`,JSON.stringify(result),finalAt);
+    }
+    db.prepare('UPDATE paper_settings SET enabled=0 WHERE id=1').run();
+    let networkCalls=0;
+    await paperCycle(db,async()=>{networkCalls++;throw new Error('fixture-only paper cycle');},finalAt);
+    assert.equal(networkCalls,0);
+    for(const [book,amount] of [['prizepicks',3000],['underdog',3500]] as const){
+      const history=sportsPaperHistory(db,'NBA',undefined,book);
+      assert.equal(history.wagers[0].status,'win');
+      assert.equal(history.wagers[0].return_cents,amount);
+      assert.deepEqual(history.wagers[0].grades.map(grade=>grade.actual),[0,2]);
+    }
+  }finally{db.close();}
+});

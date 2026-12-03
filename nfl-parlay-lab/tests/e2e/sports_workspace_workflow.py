@@ -79,8 +79,13 @@ def seed_snapshots():
                     outcome = {'name': 'Over', 'description': '' if rounds else player,
                                'point': 2.5, 'player_team': home, 'price': -110, 'payout_multiplier': 1,
                                'dfs_odds_type': 'standard'}
+                    outcomes = [outcome]
+                    if sport == 'NBA' and book != 'fanduel' and i == 31:
+                        outcomes += [{**outcome, 'name': 'Under', 'point': 4.5}]
+                    if sport == 'NBA' and book == 'prizepicks' and i == 31:
+                        outcomes += [{**outcome, 'point': 5.5, 'dfs_odds_type': 'demon', 'line_type': 'alternate'}]
                     bookmakers.append({'key': book, 'markets': [
-                        {'key': 'total_rounds' if rounds else market, 'last_update': observed, 'outcomes': [outcome]},
+                        {'key': 'total_rounds' if rounds else market, 'last_update': observed, 'outcomes': outcomes},
                     ]})
                 events.append({**event, 'bookmakers': bookmakers})
             db.execute('INSERT INTO cache VALUES (?,?,?)',
@@ -157,7 +162,23 @@ try:
                 option.get_by_role('button', name='Save Paper Ticket', exact=True).click()
                 expect(page.get_by_text('Paper ticket already saved.', exact=True)).to_be_visible()
                 expect(history).to_contain_text(f'Shared virtual funds available ${wallet:,.2f}')
-            expect(history.get_by_role('article')).to_have_count(3)
+                expect(history.get_by_role('article')).to_have_count(1)
+            if sport == 'NBA':
+                page.get_by_label('Book', exact=True).select_option(label='PrizePicks')
+                page.get_by_label('Picks', exact=True).select_option('2')
+                board = page.get_by_role('region', name='Player projections')
+                board.get_by_label('Compare both platforms').check()
+                query = board.get_by_role('searchbox')
+                query.fill('Player 31')
+                expect(board.get_by_label('SIMULATED Player 31 · player points · Higher 5.5', exact=True)).to_be_disabled()
+                lower = board.get_by_label('SIMULATED Player 31 · player points · Lower 4.5', exact=True)
+                expect(lower).to_have_count(2)
+                lower.first.check()
+                query.fill('Player 28')
+                board.get_by_label('SIMULATED Player 28 · player points · Higher 2.5', exact=True).first.check()
+                board.get_by_role('button', name='Save selected projections').click()
+                expect(history.get_by_role('article')).to_have_count(2)
+                wallet -= 10
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             if sport != 'NFL':
                 page.get_by_role('link', name='Back to sports dashboard', exact=True).click()
@@ -177,7 +198,7 @@ try:
         assert page.request.get(base + '/sports/unknown').status == 404
         assert page.request.get(base + '/api/admin?next=https://invalid.example', max_redirects=0).headers['location'] == '/'
         with fixture_db(db_path) as db:
-            assert db.execute("SELECT COUNT(*) FROM paper_ledger WHERE kind='stake'").fetchone()[0] == 12
+            assert db.execute("SELECT COUNT(*) FROM paper_ledger WHERE kind='stake'").fetchone()[0] == 13
         stop_fixture_process(child)
         child = None
         env['PARLAY_E2E_PAPER_OFFSET'] = str(2 * 3600000)
@@ -186,11 +207,15 @@ try:
         for sport in markets:
             open_sport(page, sport)
             history = page.get_by_role('region', name=f'{sport} paper history')
-            history.get_by_role('button', name='Check paper results', exact=True).click()
-            expect(history.get_by_text('Paper result check complete.', exact=True)).to_be_visible()
-            expect(history.get_by_role('heading', name='Win', exact=False)).to_have_count(3)
+            for book in ('FanDuel', 'PrizePicks', 'Underdog'):
+                page.get_by_label('Book', exact=True).select_option(label=book)
+                count = 2 if sport == 'NBA' and book == 'PrizePicks' else 1
+                expect(history.get_by_role('article')).to_have_count(count)
+                history.get_by_role('button', name='Check paper results', exact=True).click()
+                expect(history.get_by_text('Paper result check complete.', exact=True)).to_be_visible()
+                expect(history.get_by_role('heading', name='Win', exact=False)).to_have_count(count)
         with fixture_db(db_path) as db:
-            assert db.execute("SELECT COUNT(*) FROM paper_settlements WHERE status='win'").fetchone()[0] == 12
+            assert db.execute("SELECT COUNT(*) FROM paper_settlements WHERE status='win'").fetchone()[0] == 13
             assert db.execute("SELECT COUNT(*) FROM request_limits WHERE bucket LIKE 'provider:%'").fetchone()[0] == 0
         browser.close()
     print('PASS: four workspace links, dashboard returns, section links, scoped sign-in, and all 12 SIMULATED provider saves and grades.')
