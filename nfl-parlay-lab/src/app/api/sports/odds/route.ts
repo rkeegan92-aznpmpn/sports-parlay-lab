@@ -2,7 +2,7 @@ import {meteredFetch} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
-import { PROPLINE_BASE } from '@/server/propline.ts';
+import { archivedFullPropLine, PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
 import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
@@ -58,7 +58,8 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const full=select.get(cacheKey);
     const row = (full??select.get(slateCacheKey(sport,'fanduel'))) as {value: string} | undefined;
     let snapshot = row ? JSON.parse(row.value) as Snapshot : null;
-    const fresh = !!snapshot && Date.now() - Date.parse(snapshot.fetchedAt) < TTL_MS;
+    const snapshotIsFresh=()=>!!snapshot && Date.now()-Date.parse(snapshot.fetchedAt)>=0 && Date.now()-Date.parse(snapshot.fetchedAt)<TTL_MS;
+    const fresh = snapshotIsFresh();
     const key = process.env.PROPLINE_API_KEY?.trim();
     let status = fresh ? 'cached' : snapshot ? 'stale' : key ? 'empty' : 'not_configured';
     let error: string | undefined;
@@ -73,8 +74,20 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
         error = 'PropLine refresh failed. The previous snapshot was retained.';
       }
     }
-    const active=snapshot&&Date.now()-Date.parse(snapshot.fetchedAt)<TTL_MS;
-    const picks = slatePicks(book==='fanduel'||active?snapshot?.data:null, sport, book);
+    const active=snapshotIsFresh();
+    const picks = slatePicks(active?snapshot?.data:null, sport, book);
+    const legacy=!snapshot&&sport==='NFL'&&book==='fanduel'&&key?archivedFullPropLine(getDb(),key):null;
+    const archived=legacy?{
+      fetchedAt:new Date(legacy.at).toISOString(),
+      lines:legacy.events.flatMap(event=>(legacy.rows[event.id]??[]).flatMap(quote=>'player' in quote?[{
+        player:quote.player,matchup:`${event.away_team} vs ${event.home_team}`,market:quote.market,side:quote.side,line:quote.line,odds:quote.odds,
+      }]:[])),
+    }:snapshot&&!active?{
+      fetchedAt:snapshot.fetchedAt,
+      lines:slatePicks(snapshot.data,sport,book,Date.parse(snapshot.fetchedAt)).map(pick=>({
+        player:pick.player,matchup:pick.matchup,market:pick.market,side:pick.side,line:pick.line,odds:book==='fanduel'?pick.odds:undefined,
+      })),
+    }:null;
     const otherBook=book==='prizepicks'?'underdog':'prizepicks';
     const browse=book==='fanduel'?{}:{
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
@@ -86,6 +99,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
+      archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
       ...browse,pickCount: picks.length, options: slateOptions(picks, sport, book, count,mode).map(option=>({
         ...option,
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),

@@ -1,5 +1,17 @@
 # Issue #29 — PropLine as the third independent odds provider
 
+## Sports board cache and credit-free practice
+
+The Sports dashboard reads a separate bulk snapshot for each sport and provider group. Viewing the dashboard reads SQLite only. With `PARLAY_CACHE_ONLY=1`, neither a missing snapshot nor a refresh can initialize it from PropLine. A server-side key can be configured while every bulk snapshot is empty.
+
+The NFL FanDuel view can display the credential-matched full-game snapshot from the older NFL workspace as a dated archive. Expired bulk snapshots also remain viewable as archives. Archived lines cannot generate or save paper entries.
+
+For a zero-request credential and quota-history check, run the verification script in dry-run mode with the app's environment loaded. Public coverage comes from the [PropLine documentation](https://prop-line.com/docs). A historical quota observation proves a prior authenticated response. Current credential validity, account coverage, and event availability require separate confirmation.
+
+On `/sports`, select a sport and choose **Demo mode** to use fictional projections or **Manual projections** to enter your own. Administrator sign-in is required to save practice tickets. The practice balance and history are separate from the existing paper ledger, and the collector does not grade practice selections.
+
+The private Dev Tunnels preview uses an exact HTTPS `PARLAY_PUBLIC_ORIGIN` and a loopback listener (`--hostname 127.0.0.1`). For a tunnel that rewrites the browser origin, set `PARLAY_LOOPBACK_PROXY=1` and `PARLAY_TUNNEL_BACKEND_ORIGIN` to the exact observed loopback origin, such as `http://localhost:3100`. The rewrite exception applies only to practice saves and requires the expected forwarded HTTPS host, administrator authentication, same-origin Fetch Metadata, and the CSRF action header. Keep these values in the ignored app `.env.local`.
+
 Base: merged main `0191142` (PR #28). Existing two providers and four-option generators remain intact. No data migration, credential rewrite or saved-ticket/forecast edits.
 
 ## Contract and capability verification

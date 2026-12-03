@@ -1,22 +1,42 @@
 'use client';
 
 import Link from 'next/link';
-import { BOOKS, type Book, type FeedSport, type slateOptions } from '@/lib/sports/slate';
+import { BOOKS, SPORT_FEEDS, type Book, type FeedSport, type slateOptions } from '@/lib/sports/slate';
 import { useEffect, useRef, useState } from 'react';
 import {SportsPaperHistory} from './SportsPaperHistory';
 import {ProjectionBoard,type Projection} from './ProjectionBoard';
-import {entryLimits,type EntryMode} from '@/lib/sports/dfs';
+import {PracticeBoard} from './PracticeBoard';
+import type {PracticeSource} from '@/lib/sports/practice';
+import {acceptsEntryCount,entryLimits,type EntryMode} from '@/lib/sports/dfs';
 import {sportWorkspaces,sportsDashboard} from '@/lib/sports/workspaces';
 const bookNames: Record<Book, string> = {fanduel:'FanDuel', prizepicks:'PrizePicks', underdog:'Underdog'};
 type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
+type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
-  projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[]};
+  projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
+  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean};
+
+function ArchivedLines({archive}:{archive:Archive}){
+  const [limit,setLimit]=useState(30);
+  return <details className="rounded border p-3">
+    <summary>Archived PropLine lines · {archive.lines.length} · {new Date(archive.fetchedAt).toLocaleString()}</summary>
+    <p className="my-2 text-sm">Historical prices are available for review only.</p>
+    <ul className="space-y-1">{archive.lines.slice(0,limit).map((line,index)=><li key={index}>
+      {line.player||line.matchup} · {line.market.replaceAll('_',' ')} · {line.side} {line.line}
+      {line.odds!=null&&` · ${line.odds>0?'+':''}${line.odds}`}
+      {line.player&&<span className="block text-sm">{line.matchup}</span>}
+    </li>)}</ul>
+    {limit<archive.lines.length&&<button type="button" className="mt-3 rounded border px-3 py-2" onClick={()=>setLimit(n=>n+30)}>Show more archived lines</button>}
+  </details>;
+}
 
 export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [previewSport, setPreviewSport] = useState<FeedSport>('NFL');
   const selected=sport??previewSport;
   const [book, setBook] = useState<Book>('fanduel');
   const [mode,setMode]=useState<EntryMode>('standard');
+  const [source,setSource]=useState<'propline'|PracticeSource>('propline');
+  const [urlReady,setUrlReady]=useState(false);
   const [count, setCount] = useState(6);
   const [loaded, setLoaded] = useState<{endpoint:string;feed:Feed}|null>(null);
   const [generation,setGeneration]=useState<{endpoint:string;message:string}|null>(null);
@@ -24,6 +44,33 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [saving,setSaving]=useState(false);
   const [paperStatus,setPaperStatus]=useState<{sport:FeedSport;message:string}|null>(null);
   const requestId = useRef(0);
+  useEffect(()=>{
+    const params=new URLSearchParams(window.location.search);
+    const practice=params.get('practice');
+    if(practice==='demo'||practice==='manual'){
+      const savedBook=params.get('practiceBook') as Book|null;
+      const currentBook=savedBook&&BOOKS.includes(savedBook)?savedBook:'fanduel';
+      const currentMode=params.get('practiceMode')==='flex'&&currentBook!=='fanduel'?'flex':'standard';
+      const currentCount=Number(params.get('practiceCount'));
+      const currentSport=params.get('practiceSport') as FeedSport|null;
+      setSource(practice);
+      setBook(currentBook);
+      setMode(currentMode);
+      if(acceptsEntryCount(currentBook,currentMode,currentCount))setCount(currentCount);
+      if(currentSport&&Object.hasOwn(SPORT_FEEDS,currentSport))setPreviewSport(currentSport);
+    }
+    setUrlReady(true);
+  },[]);
+  useEffect(()=>{
+    if(!urlReady)return;
+    const url=new URL(window.location.href);
+    const values={practice:source,practiceBook:book,practiceMode:mode,practiceCount:String(count),practiceSport:selected};
+    for(const [name,value] of Object.entries(values)){
+      if(source==='propline')url.searchParams.delete(name);
+      else url.searchParams.set(name,value);
+    }
+    if(url.href!==window.location.href)window.history.replaceState(window.history.state,'',url);
+  },[urlReady,source,book,mode,count,selected]);
   const {min,max}=entryLimits(book,mode);
   const endpoint = `/api/sports/odds?sport=${selected}&book=${book}&count=${count}&mode=${mode}`;
   const feed=loaded?.endpoint===endpoint?loaded.feed:null;
@@ -65,9 +112,9 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     }
   }
   useEffect(() => {
-    void load(endpoint, 'GET');
+    if(source==='propline')void load(endpoint, 'GET');
     return () => { requestId.current++; };
-  }, [endpoint]);
+  }, [endpoint,source]);
   const current = sportWorkspaces.find(workspace => workspace.id === selected)!;
   async function save(choice:{strategy:string;optionId:string}|{selection:string[]}){
     const sport=selected;
@@ -104,6 +151,12 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
       </nav>}
       <section id="ticket-builder" aria-live="polite" className="rounded-lg border p-5 space-y-3">
         <h2 className="text-xl font-semibold">{sport?'Ticket builder':`${current.id} — ${current.title}`}</h2>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Projection source">
+          {([['propline','PropLine cache'],['demo','Demo mode'],['manual','Manual projections']] as const).map(([value,label])=>
+            <button key={value} type="button" aria-pressed={source===value}
+              className="rounded border border-line px-3 py-2 aria-pressed:border-neon aria-pressed:text-neon"
+              onClick={()=>setSource(value)}>{label}</button>)}
+        </div>
         <div className="flex flex-wrap items-end gap-4">
           <label>Book <select aria-label="Book" value={book} onChange={e => changeFormat(e.target.value as Book,'standard')}>
             {BOOKS.map(b => <option key={b} value={b}>{bookNames[b]}</option>)}
@@ -114,19 +167,23 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           {book!=='fanduel'&&<label>Entry format <select aria-label="Entry format" value={mode} onChange={e=>changeFormat(book,e.target.value as EntryMode)}>
             <option value="standard">{book==='prizepicks'?'Power':'Standard'}</option><option value="flex">Flex</option>
           </select></label>}
-          <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!canGenerate}
+          {source==='propline'&&<><button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!canGenerate}
             aria-describedby={!canGenerate?'generate-ticket-reason':undefined} onClick={()=>void load(endpoint,'GET',true)}>Generate Ticket</button>
-          <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white" disabled={!feed} onClick={() => void load(endpoint, 'POST')}>Refresh PropLine</button>
+          <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!feed||feed.cacheOnly} onClick={() => void load(endpoint, 'POST')}>Refresh PropLine</button></>}
         </div>
+        {source==='propline'?<>
         {!canGenerate&&<p id="generate-ticket-reason">{generationReason}</p>}
         {generation?.endpoint===endpoint&&<p role="status">{generation.message}</p>}
         <div className="rounded border p-3 space-y-1">
           <strong>PropLine snapshot</strong>
           <p role="status">Status: {feed ? feed.status ?? 'unavailable' : 'Loading'}</p>
           <p>Last fetched: {feed?.fetchedAt ? new Date(feed.fetchedAt).toLocaleString() : 'Not yet'}</p>
+          {feed?.keyConfigured===false&&<p>PropLine credentials are not configured on the server.</p>}
+          {feed?.cacheOnly&&<p>Cache-only is enabled. Use Demo mode or Manual projections for practice.</p>}
           {feed?.quotaRemaining != null && <p>API requests remaining today: {feed.quotaRemaining}</p>}
           {feed?.error && <p>{feed.error}</p>}
         </div>
+        {feed?.archive?.lines.length? <ArchivedLines key={endpoint} archive={feed.archive}/>:null}
         <p className="text-sm">{book === 'fanduel' ? 'Strategies rank by listed prices. Combined prices are theoretical.' : 'Paper entries use published base payouts for eligible, unmodified player picks. Verify actual eligibility and payouts in the provider app.'}</p>
         {!canSave&&<div className="space-y-1">
           <button type="button" className="rounded border px-3 py-1 opacity-50" disabled aria-describedby="save-paper-reason">Save Paper Ticket</button>
@@ -145,15 +202,16 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           {option.paperOptionId&&<button type="button" className="rounded border px-3 py-1" disabled={saving}
             onClick={()=>void save({strategy:option.label,optionId:option.paperOptionId!})}>Save Paper Ticket</button>}
         </article>)}
+        </>:<PracticeBoard key={`${selected}:${book}:${source}`} sport={selected} book={book} mode={mode} count={count} source={source}/>}
         {!sport && (
           <Link href={current.href} className="inline-block rounded bg-blue-700 px-4 py-2 text-white">Open {selected} Parlay Lab</Link>
         )}
       </section>
-      {book!=='fanduel'&&<ProjectionBoard key={endpoint} book={book} mode={mode} count={count}
+      {source==='propline'&&book!=='fanduel'&&<ProjectionBoard key={endpoint} book={book} mode={mode} count={count}
         projections={feed?.projections??[]} coverage={feed?.coverage??'unverified'}
         missingMarkets={feed?.missingMarkets??[]} unsupportedMarkets={feed?.unsupportedMarkets??[]}
         saving={saving} onSave={selection=>void save({selection})}/>}
-      <SportsPaperHistory key={`${selected}:${book}`} sport={selected} book={book} version={paperVersion}/>
+      {source==='propline'&&<SportsPaperHistory key={`${selected}:${book}`} sport={selected} book={book} version={paperVersion}/>}
     </main>
   );
 }

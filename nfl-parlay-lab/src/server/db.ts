@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS manual_quote_checks (
 );
 CREATE INDEX IF NOT EXISTS manual_quote_checks_target ON manual_quote_checks(target_key,id);
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sports_practice_tickets (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, signature TEXT NOT NULL UNIQUE,
+ sport TEXT NOT NULL, book TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('demo','manual')),
+ mode TEXT NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL,
+ stake_cents INTEGER NOT NULL, multiplier REAL NOT NULL, legs_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS collector_phases (phase TEXT PRIMARY KEY,status TEXT NOT NULL,checked_at INTEGER NOT NULL,last_success_at INTEGER,messages_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collector_state (
   id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, status TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'capture-and-settle',

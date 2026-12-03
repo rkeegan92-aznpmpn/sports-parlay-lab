@@ -86,6 +86,10 @@ export function cachedPropLine(db:Db,key:string,p:Period,game:string,now=Date.no
  if(failure&&failure.at>=snapshot.at||pause&&pause.until>now)throw new PropLineError('PropLine failure/pause makes its cached prices unverified; other providers remain independent.',409);
  return snapshot;
 }
+export function archivedFullPropLine(db:Db,key:string){
+ const snapshot=key?read<PropLineSnapshot>(db,cacheKey(key,'FULL','ALL')):null;
+ return snapshot?.period==='FULL'&&Number.isFinite(snapshot.at)&&Array.isArray(snapshot.events)&&snapshot.rows?snapshot:null;
+}
 const inFlight=new WeakMap<Db,Map<string,Promise<PropLineSnapshot>>>();
 export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free:typeof fetch=fetch,request:typeof fetch=fetch,now=Date.now()):Promise<PropLineSnapshot>{
  if(!key.trim())throw new PropLineError('PROPLINE_API_KEY is not configured in the server environment.',401);

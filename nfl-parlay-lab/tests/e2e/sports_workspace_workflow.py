@@ -217,8 +217,86 @@ try:
         with fixture_db(db_path) as db:
             assert db.execute("SELECT COUNT(*) FROM paper_settlements WHERE status='win'").fetchone()[0] == 13
             assert db.execute("SELECT COUNT(*) FROM request_limits WHERE bucket LIKE 'provider:%'").fetchone()[0] == 0
+
+        # Exercise the browser CSRF path with the browser's own Origin and the
+        # application's request headers.
+        page = browser.new_page(viewport={'width': 412, 'height': 915},
+                                http_credentials={'username': 'admin', 'password': FIXTURE_PASSWORD, 'origin': base})
+        page.goto(base + '/api/admin?next=sports')
+        expect(page).to_have_url(base + '/sports')
+        practice = page.get_by_role('region', name='Practice tickets')
+        balance = 1000
+        for sport in markets:
+            for book in ('FanDuel', 'PrizePicks', 'Underdog'):
+                page.goto(base + ('/sports' if sport == 'NFL' else f'/sports/{sport.lower()}'))
+                page.get_by_label('Book', exact=True).select_option(label=book)
+                page.get_by_role('button', name='Demo mode', exact=True).click()
+                expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+                practice.get_by_role('button', name='Generate practice ticket').click()
+                tickets = practice.get_by_role('article')
+                expect(tickets).to_have_count(4)
+                saved_labels = []
+                for index in range(4 if sport == 'NBA' and book == 'FanDuel' else 1):
+                    ticket = tickets.nth(index)
+                    label = ticket.get_by_role('heading').inner_text()
+                    ticket.get_by_role('button', name='Save practice ticket').click()
+                    balance -= 10
+                    saved_labels.append(label)
+                    expect(ticket.get_by_text('Practice ticket saved.', exact=True)).to_be_visible()
+                    expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+                    expect(practice.get_by_text(f'Demo · {label} · $10.00', exact=True)).to_be_visible()
+                page.reload()
+                expect(page.get_by_role('button', name='Demo mode', exact=True)).to_have_attribute('aria-pressed', 'true')
+                expect(page.get_by_label('Book', exact=True)).to_have_value(book.lower())
+                expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+                for label in saved_labels:
+                    expect(practice.get_by_text(f'Demo · {label} · $10.00', exact=True)).to_be_visible()
+
+        page.goto(base + '/sports/nba')
+        page.get_by_role('button', name='Demo mode', exact=True).click()
+        practice.get_by_role('button', name='Generate practice ticket').click()
+        ticket = practice.get_by_role('article').last
+        endpoint = base + '/api/sports/practice'
+        assert page.request.post(endpoint, headers={'Origin': 'https://untrusted.example'}, data={}).status == 403
+        assert browser.new_context().request.post(endpoint, headers={'Origin': base}, data={}).status == 401
+        for status, content_type, body, message in (
+            (401, 'application/json', '{"error":"Administrator sign-in required."}', 'Sign in as administrator'),
+            (403, 'application/json', '{"error":"Request origin or action is not allowed."}', 'trusted HTTPS preview'),
+            (200, 'text/html', '<html>Private tunnel sign-in</html>', 'private preview returned a sign-in page'),
+            (503, 'application/json', '{"error":"Practice ticket could not be saved."}', 'Practice ticket could not be saved.'),
+        ):
+            page.route(endpoint, lambda route: route.fulfill(status=status, content_type=content_type, body=body))
+            ticket.get_by_role('button', name='Save practice ticket').click()
+            expect(ticket.get_by_role('alert')).to_contain_text(message)
+            expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+            page.unroute(endpoint)
+        ticket.get_by_role('button', name='Save practice ticket').click()
+        expect(ticket.get_by_role('status')).to_contain_text('already saved')
+        expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+
+        page.get_by_label('Book', exact=True).select_option(label='PrizePicks')
+        page.get_by_label('Picks', exact=True).select_option('2')
+        page.get_by_role('button', name='Manual projections', exact=True).click()
+        for index, direction in enumerate(('Over', 'Under'), 1):
+            practice.get_by_label('Player', exact=True).fill(f'Test player {index}')
+            practice.get_by_label('Event or matchup').fill(f'Test event {index}')
+            practice.get_by_label('Team or fighter').fill(f'Test team {index}')
+            practice.get_by_label('Direction').select_option(direction)
+            practice.get_by_label('Projection', exact=True).fill('12.5')
+            practice.get_by_role('button', name='Add projection').click()
+        practice.get_by_role('button', name='Generate practice ticket').click()
+        practice.get_by_role('button', name='Save practice ticket').first.click()
+        expect(practice.get_by_text('Practice ticket saved.', exact=True)).to_be_visible()
+        balance -= 10
+        expect(practice).to_contain_text(f'Practice balance ${balance:,.2f}')
+        expect(practice.get_by_text('Manual · Entry 1 · $10.00', exact=True)).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        with fixture_db(db_path) as db:
+            assert db.execute("SELECT COUNT(*), SUM(stake_cents) FROM sports_practice_tickets").fetchone() == (16, 16000)
+            assert db.execute("SELECT COUNT(*) FROM paper_wagers").fetchone()[0] == 13
+            assert db.execute("SELECT COUNT(*) FROM request_limits WHERE bucket LIKE 'provider:%'").fetchone()[0] == 0
         browser.close()
-    print('PASS: four workspace links, dashboard returns, section links, scoped sign-in, and all 12 SIMULATED provider saves and grades.')
+    print('PASS: 12 simulated sportsbook workflows, 16 practice saves across all sports and books, balance, reload, replay, and visible failure handling.')
 finally:
     if child and child.poll() is None:
         stop_fixture_process(child)

@@ -9,6 +9,8 @@ const messages:Record<number,string>={
 export function middleware(request:NextRequest){
   const access=apiAccess(request,{
     PARLAY_ADMIN_PASSWORD:process.env.PARLAY_ADMIN_PASSWORD,PARLAY_PUBLIC_ORIGIN:process.env.PARLAY_PUBLIC_ORIGIN,
+    PARLAY_LOOPBACK_PROXY:process.env.PARLAY_LOOPBACK_PROXY,
+    PARLAY_TUNNEL_BACKEND_ORIGIN:process.env.PARLAY_TUNNEL_BACKEND_ORIGIN,
   });
   if(access.public)return NextResponse.next();
   const headers:Record<string,string>={'Cache-Control':'no-store','Vary':'Authorization'};

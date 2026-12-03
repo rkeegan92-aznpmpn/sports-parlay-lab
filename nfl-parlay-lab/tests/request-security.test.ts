@@ -12,7 +12,7 @@ const access=(path:string,method='POST',headers:HeadersInit={},configuration=env
   apiAccess(new Request('http://localhost:3100'+path,{method,headers}),configuration).status;
 
 test('administrator authentication fails closed and public reads stay cache-only',()=>{
-  for(const path of ['/api/sports/odds','/api/sports/paper','/api/paper','/api/saved','/api/pick6-batch','/api/research-options','/api/markets']){
+  for(const path of ['/api/sports/odds','/api/sports/paper','/api/sports/practice','/api/paper','/api/saved','/api/pick6-batch','/api/research-options','/api/markets']){
     assert.equal(access(path),401);
     assert.equal(access(path,'POST',{Authorization:'Basic invalid'}),401);
     assert.equal(access(path,'POST',{Authorization:auth,'X-Parlay-Action':'1'}),200);
@@ -21,6 +21,7 @@ test('administrator authentication fails closed and public reads stay cache-only
   assert.equal(access('/api/sports/odds','GET'),200);
   assert.equal(access('/api/health','GET'),200);
   assert.equal(access('/api/sports/paper','GET'),401);
+  assert.equal(access('/api/sports/practice','GET'),401);
   assert.equal(access('/api/first-quarter?refresh=1','GET'),401);
   assert.equal(access('/api/tickets','GET'),401);
   assert.equal(access('/api/tickets','GET',{Authorization:auth}),403);
@@ -58,6 +59,41 @@ test('rate limits are shared, atomic and recover at the next window',()=>{
     assert.equal(takeRequestSlot(db,'admin:read',2,60_000,2000),null);
     assert.equal(takeRequestSlot(db,'admin:write',2,60_000,60_000),null);
   }finally{db.close();}
+});
+
+test('a loopback TLS-terminating proxy uses only the configured HTTPS browser origin',()=>{
+  const origin='https://private-tunnel.example';
+  const proxy={...env,PARLAY_PUBLIC_ORIGIN:origin,PARLAY_LOOPBACK_PROXY:'1'};
+  const request=(headers:HeadersInit)=>new Request('http://127.0.0.1:3100/api/sports/paper',{method:'POST',headers});
+  const trusted={Authorization:auth,Origin:origin,'Sec-Fetch-Site':'same-origin'};
+  assert.equal(apiAccess(request(trusted),proxy).status,200);
+  assert.equal(apiAccess(request(trusted),{...proxy,PARLAY_LOOPBACK_PROXY:'0'}).status,403);
+  assert.equal(apiAccess(new Request('http://192.0.2.1/api/sports/paper',{method:'POST',headers:trusted}),proxy).status,403);
+  assert.equal(apiAccess(request({...trusted,Authorization:''}),proxy).status,401);
+  assert.equal(apiAccess(request({...trusted,Origin:'null'}),proxy).status,403);
+  assert.equal(apiAccess(request({...trusted,Origin:'http://127.0.0.1:3100'}),proxy).status,403);
+  assert.equal(apiAccess(request({...trusted,'Sec-Fetch-Site':'cross-site'}),proxy).status,403);
+  assert.equal(apiAccess(request({Authorization:auth,'Sec-Fetch-Site':'same-origin'}),proxy).status,403);
+});
+
+test('a rewritten Dev Tunnel Origin requires the exact forwarding tuple, browser CSRF signals and valid authentication',()=>{
+  const site='https://private-tunnel.example';
+  const backend='http://localhost:3100';
+  const proxy={...env,PARLAY_PUBLIC_ORIGIN:site,PARLAY_LOOPBACK_PROXY:'1',PARLAY_TUNNEL_BACKEND_ORIGIN:backend};
+  const valid={
+    Authorization:auth,Host:'localhost:3100',Origin:backend,'X-Forwarded-Host':'private-tunnel.example',
+    'X-Forwarded-Proto':'https','Sec-Fetch-Site':'same-origin','X-Parlay-Action':'1',
+  };
+  const status=(headers:HeadersInit,path='/api/sports/practice')=>apiAccess(new Request(site+path,{method:'POST',headers}),proxy).status;
+  assert.equal(status(valid),200);
+  assert.equal(status({...valid,Authorization:''}),401);
+  assert.equal(status(valid,'/api/sports/paper'),403);
+  for(const [name,value] of [
+    ['Host','localhost:9999'],['Origin','null'],['Origin','http://localhost:9999'],['Origin','https://elsewhere.example'],
+    ['X-Forwarded-Host','other-tunnel.example'],['X-Forwarded-Host','private-tunnel.example, other-tunnel.example'],
+    ['X-Forwarded-Proto','http'],['Sec-Fetch-Site','same-site'],['Sec-Fetch-Site','cross-site'],['Sec-Fetch-Site',''],
+    ['X-Parlay-Action',''],
+  ])assert.equal(status({...valid,[name]:value}),403,name);
 });
 
 test('provider egress honors local quotas, upstream exhaustion and cache-only mode without paid requests',async()=>{
