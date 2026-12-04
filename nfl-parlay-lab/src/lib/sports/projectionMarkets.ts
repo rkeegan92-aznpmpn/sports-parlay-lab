@@ -18,6 +18,8 @@ export const projectionStats: Record<FeedSport, Record<string, string>> = {
   NBA: {
     player_points:'points', player_rebounds:'rebounds', player_assists:'assists', player_threes:'threes',
     player_steals:'steals', player_blocks:'blocks', player_turnovers:'turnovers',
+    player_points_rebounds:'points_rebounds',player_points_assists:'points_assists',
+    player_rebounds_assists:'rebounds_assists',player_blocks_steals:'blocks_steals',
     player_points_rebounds_assists:'points_rebounds_assists',
   },
   MLB: {
@@ -33,7 +35,7 @@ export const projectionStats: Record<FeedSport, Record<string, string>> = {
 export const researchMarkets: Record<FeedSport, readonly string[]> = {
   NFL: ['player_anytime_td','player_1st_td','player_2plus_td','player_3plus_td','player_last_td',
     'player_solo_tackles','player_tackles_assists','player_assists','player_defensive_interceptions'],
-  NBA: ['player_fantasy_score','player_blocks_steals','player_field_goals_made','player_field_goals_attempted',
+  NBA: ['player_fantasy_score','player_field_goals_made','player_field_goals_attempted',
     'player_threes_attempted','player_twos_made','player_twos_attempted','player_free_throws_made',
     'player_free_throws_attempted','player_offensive_rebounds','player_defensive_rebounds',
     'player_double_double','player_first_basket','player_first_field_goal'],

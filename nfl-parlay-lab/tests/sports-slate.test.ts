@@ -48,6 +48,37 @@ test('live, expired, suspended and duplicated quotes cannot supply missing picks
   assert.ok(slateOptions(picks, 'NBA', 'fanduel', 4).every(option => option.legs.length === 0 && option.missing));
 });
 
+test('opposite moneyline sides reserve one matchup across the batch',()=>{
+  for(const sport of ['NFL','NBA','MLB','MMA'] as const){
+    const board=fixture(sport).slice(0,6);
+    for(const game of board){
+      const row=game.bookmakers[0].markets[0];
+      row.key='h2h';
+      row.outcomes=[game.home_team,game.away_team].map((name,i)=>({...row.outcomes[0],name,description:'',price:i?200:-200}));
+    }
+    const options=slateOptions(slatePicks(board,sport,'fanduel',now),sport,'fanduel',6);
+    assert.equal(options.filter(option=>option.legs.length).length,1,sport);
+    assert.equal(new Set(options.flatMap(option=>option.legs.map(leg=>leg.event))).size,6);
+  }
+});
+
+test('NBA Underdog generates six verified research picks from two games and never prices the lineup',()=>{
+  const board=fixture('NBA').slice(0,8).map((game,i)=>({
+    ...game,id:i<4?1:2,home_team:i<4?'Atlanta Hawks':'Boston Celtics',away_team:'Philadelphia 76ers',
+    bookmakers:game.bookmakers.map(book=>({...book,markets:book.markets.map(market=>({...market,
+      outcomes:market.outcomes.map(pick=>({...pick,payout_multiplier:i%2?0.8:1})),
+    }))})),
+  }));
+  const picks=slatePicks(board,'NBA','underdog',now,(player,id,home,away)=>
+    player==='Athlete 7'?undefined:{team:player==='Athlete 0'?away:home,playerId:String(id)});
+  assert.equal(picks.length,7);
+  assert.equal(slateOptions(picks,'NBA','underdog',6)[0].legs.length,0);
+  const options=slateOptions(picks,'NBA','underdog',6,'standard',true);
+  assert.equal(options.filter(option=>option.legs.length).length,1);
+  assert.equal(options[0].legs.length,6);
+  assert.equal(options[0].baseMultiplier,null);
+});
+
 test('cached alternate props cannot reuse players across strategies, books, sports or entry sizes',()=>{
   for(const sport of Object.keys(SPORT_FEEDS) as FeedSport[])for(const book of BOOKS){
     const data=fixture(sport);

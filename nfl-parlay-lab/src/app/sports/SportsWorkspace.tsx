@@ -14,7 +14,7 @@ type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
 type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
-  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null};
+  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean};
 
 function ArchivedLines({archive}:{archive:Archive}){
   const [limit,setLimit]=useState(30);
@@ -43,7 +43,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [paperVersion,setPaperVersion]=useState(0);
   const [saving,setSaving]=useState(false);
   const [schedule,setSchedule]=useState<{sport:FeedSport;message:string}|null>(null);
-  const [paperStatus,setPaperStatus]=useState<{sport:FeedSport;message:string}|null>(null);
+  const [paperStatus,setPaperStatus]=useState<{endpoint:string;optionId?:string;message:string}|null>(null);
   const requestId = useRef(0);
   useEffect(()=>{
     const params=new URLSearchParams(window.location.search);
@@ -138,13 +138,16 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     setSaving(true);
     setPaperStatus(null);
     try{
-      const response=await fetch('/api/sports/paper',{method:'POST',headers:{'Content-Type':'application/json'},
+      const response=await fetch('/api/sports/paper',{method:'POST',credentials:'same-origin',redirect:'error',
+        headers:{'Content-Type':'application/json','X-Parlay-Action':'1'},
         body:JSON.stringify({action:'save',sport,book,mode,count,...choice})});
       const result=await response.json();
-      if(!response.ok)throw new Error(result.error);
+      if(!response.ok)throw new Error(response.status===401?'Use Administrator sign-in, then try saving again.'
+        :response.status===403?'Save was blocked. Reopen the workspace from the app’s main address and try again.'
+        :result.error||`Paper save failed (HTTP ${response.status}).`);
       setPaperVersion(n=>n+1);
-      setPaperStatus({sport,message:result.created?'Paper ticket saved.':'Paper ticket already saved.'});
-    }catch(e){setPaperStatus({sport,message:e instanceof Error&&e.message?e.message:'Paper ticket could not be saved.'});}
+      setPaperStatus({endpoint,optionId:'optionId' in choice?choice.optionId:undefined,message:result.created?'Paper ticket saved.':'Paper ticket already saved.'});
+    }catch(e){setPaperStatus({endpoint,optionId:'optionId' in choice?choice.optionId:undefined,message:e instanceof Error&&e.message?e.message:'Paper ticket could not be saved.'});}
     finally{setSaving(false);}
   }
   return (
@@ -210,7 +213,8 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <button type="button" className="rounded border px-3 py-1 opacity-50" disabled aria-describedby="save-paper-reason">Save Paper Ticket</button>
           <p id="save-paper-reason">{saveReason}</p>
         </div>}
-        {paperStatus?.sport===selected&&<p role="status">{paperStatus.message}</p>}
+        {paperStatus?.endpoint===endpoint&&!paperStatus.optionId&&<p role="status">{paperStatus.message}</p>}
+        {feed?.researchOnly&&<p>Underdog research lineups use verified cached projections. Final same-game or adjusted payouts are unavailable, so paper saving is disabled for these lineups.</p>}
         {feed?.slateLabel&&<p>{selected} slate · {feed.slateLabel}</p>}
         {options.map(option => <article key={option.label} aria-label={option.label} className="rounded border p-3 space-y-2">
           <h3 className="font-semibold">{option.label}</h3>
@@ -218,12 +222,14 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
             {option.legs.map(pick => <li key={pick.key}>
               {pick.player || pick.matchup} · {pick.market.replaceAll('_', ' ')} · {book==='fanduel'?pick.side:pick.side==='Over'?'Higher':'Lower'}{pick.line !== null && ` ${pick.line}`}
               <span className="block text-sm">{pick.matchup} · <time dateTime={pick.kickoff}>{new Date(pick.kickoff).toLocaleString()}</time></span>
+              {pick.team&&<span className="block text-sm">{pick.team}{feed?.researchOnly&&pick.pickMultiplier!==undefined&&` · Selection modifier ${pick.pickMultiplier}×`}</span>}
             </li>)}
           </ul>}
           {option.theoreticalDecimal !== null && <p>Theoretical combined price {option.theoreticalDecimal.toFixed(2)}×</p>}
           {option.baseMultiplier!==null&&<p>Published base return with all picks correct {option.baseMultiplier}×</p>}
           {option.paperOptionId&&<button type="button" className="rounded border px-3 py-1" disabled={saving}
             onClick={()=>void save({strategy:option.label,optionId:option.paperOptionId!})}>Save Paper Ticket</button>}
+          {paperStatus?.endpoint===endpoint&&paperStatus.optionId&&paperStatus.optionId===option.paperOptionId&&<p role="status">{paperStatus.message}</p>}
         </article>)}
         </>:<PracticeBoard key={`${selected}:${book}:${source}`} sport={selected} book={book} mode={mode} count={count} source={source}/>}
         {!sport && (

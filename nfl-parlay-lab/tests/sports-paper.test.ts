@@ -55,6 +55,23 @@ test('synthetic cached boards generate and save every supported pick count for a
   }
 });
 
+test('an overlapping MMA ticket can be saved once and an identical retry never debits twice',()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const {data,id}=fixture(db,'MMA',-110,4);
+    const first=saveSportsWager(db,'MMA','Safer',4,id,now);
+    data[0].bookmakers[0].markets[0].outcomes[0].price=200;
+    db.prepare('UPDATE cache SET value=? WHERE key=?').run(JSON.stringify({data}), 'sports-slate:v1:MMA');
+    const second=slateOptions(slatePicks(data,'MMA','fanduel',now),'MMA','fanduel',4)[0];
+    const secondId=sportsPaperOptionId('MMA',second);
+    const saved=saveSportsWager(db,'MMA','Safer',4,secondId,now);
+    assert.notEqual(saved.id,first.id);
+    assert.deepEqual(saveSportsWager(db,'MMA','Safer',4,secondId,now),{id:saved.id,created:false});
+    assert.equal(sportsPaperHistory(db,'MMA').availableCents,98000);
+  }finally{db.close();}
+});
+
 test('sports paper saves immutable 4–8 pick quotes and reconciles PropLine results on the shared ledger',async()=>{
   const db=new Database(':memory:');
   db.exec(SCHEMA);
@@ -123,6 +140,10 @@ test('final results require matching events, unique player evidence and sufficie
   try {
     const {data}=fixture(db,'NBA');
     const event=data[0],leg=slatePicks(data,'NBA','fanduel',now)[0];
+    const combined={...leg,market:'player_blocks_steals',line:1.5};
+    const components=['blocks','steals'].map(stat_type=>({player_name:leg.player,player_id:leg.playerId,stat_type,stat_value:1}));
+    assert.equal(gradeSportsLeg(combined,'NBA',{...event,status:'final',stats:components},'underdog').actual,2);
+    assert.equal(gradeSportsLeg(combined,'NBA',{...event,status:'final',stats:components.slice(0,1)},'underdog').status,'pending');
     const stat={player_name:leg.player,player_id:leg.playerId,stat_type:'points',stat_value:35};
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'in_progress',stats:[stat]}).status,'pending');
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,commence_time:new Date(now).toISOString(),status:'final',stats:[stat]}).status,'pending');
@@ -201,7 +222,9 @@ test('custom Higher and Lower paper picks are isolated by platform and settle in
     assert.deepEqual(resolve('Athlete 2','nba:3','Dallas Mavericks','Brooklyn Nets'),{team:'Dallas Mavericks',playerId:'nba:3'});
     const picks=slatePicks(board,'NBA','underdog',now,resolve);
     const keys=picks.slice(0,2).map(pick=>pick.key);
-    assert.throws(()=>saveSportsWager(db,'NBA','Custom entry',2,'',now,'underdog','standard',[keys[0],picks[2].key]),/current eligible/);
+    const ambiguous=slatePicks(board,'NBA','underdog',now)[2];
+    assert.equal(picks.length,2);
+    assert.throws(()=>saveSportsWager(db,'NBA','Custom entry',2,'',now,'underdog','standard',[keys[0],ambiguous.key]),/current eligible/);
     for(const book of ['prizepicks','underdog'] as const){
       const saved=saveSportsWager(db,'NBA','Custom entry',2,'',now,book,'standard',keys);
       assert.deepEqual(saveSportsWager(db,'NBA','Custom entry',2,'',now,book,'standard',[...keys].reverse()),{id:saved.id,created:false});

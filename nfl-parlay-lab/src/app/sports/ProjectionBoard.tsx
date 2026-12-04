@@ -61,6 +61,7 @@ export function ProjectionBoard({book,mode,count,projections,coverage,missingMar
             {' '}{pick.player} · {pick.market.replaceAll('_',' ')} · {pick.side==='Over'?'Higher':'Lower'} {pick.line}
           </label>
           <p className="text-sm">{names[pick.book]} · {pick.matchup} · {new Date(pick.kickoff).toLocaleString()}
+            {pick.team&&` · ${pick.team}`}
             {pick.lineType&&` · ${pick.lineType}`}{pick.tier&&` · ${pick.tier}`}
             {pick.pickMultiplier!=null&&` · ${pick.pickMultiplier}× pick modifier`}
             {pick.entryRestriction&&` · ${pick.entryRestriction}`}</p>
