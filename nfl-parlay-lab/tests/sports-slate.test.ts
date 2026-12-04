@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type FeedSport } from '../src/lib/sports/slate.ts';
 import {entryLimits} from '../src/lib/sports/dfs.ts';
 import {scopeNflSportsSlate} from '../src/server/nflSportsSlate.ts';
+import {scopeSportsSlate} from '../src/server/sportsSlateSchedule.ts';
+import {parseUfcCard,parseUfcCardLinks,ufcBoutKey} from '../src/server/ufcSportsCards.ts';
 
 const now = Date.parse('2026-12-01T18:00:00Z');
 const timestamp = new Date(now - 300_000).toISOString();
@@ -94,7 +96,71 @@ test('NFL generation uses the earliest verified week, including Wednesday games 
     {season:'2024',week:'18',gameday:'2025-01-04',home_team:'BAL',away_team:'CLE'},
   ];
   assert.deepEqual(scopeNflSportsSlate(picks,schedule),{picks:picks.slice(0,2),label:'2024 Week 17'});
-  assert.deepEqual(scopeNflSportsSlate(picks,[]).picks,picks.slice(0,1));
+  assert.deepEqual(scopeNflSportsSlate(picks,[]).picks,[]);
+});
+
+test('NBA and MLB entries stay on the earliest Eastern game day for every book',()=>{
+  for(const sport of ['NBA','MLB'] as const)for(const book of BOOKS){
+    const [a,b,c]=slatePicks(fixture(sport).slice(0,3),sport,book,now);
+    const picks=[
+      {...a,kickoff:'2026-12-01T23:00:00Z'},
+      {...b,kickoff:'2026-12-02T03:00:00Z'},
+      {...c,kickoff:'2026-12-02T23:00:00Z'},
+    ];
+    const slate=scopeSportsSlate(picks,sport,{});
+    assert.deepEqual(slate.picks,picks.slice(0,2));
+    assert.equal(slate.label,'2026-12-01 (ET)');
+  }
+});
+
+test('MMA entries require both fighters on one verified card even when cards overlap',()=>{
+  const start=now+3600_000;
+  const [link]=parseUfcCardLinks(`<div class="c-card-event--result__date" data-main-card-timestamp="${start/1000}"><a href="/event/card-a">Main Card</a></div>`,now);
+  const html='<title>Card A | UFC Saudi Arabia</title><div class="c-listing-fight" data-fmid="1"><div class="c-listing-fight__names-row">'+
+    '<div class="c-listing-fight__corner-name--red"><a><span>Home</span><span>0</span></a></div>'+
+    '<div class="c-listing-fight__corner-name--blue"><a>Away 0</a></div>'+
+    '<div class="js-listing-fight__results c-listing-fight__results--desktop hidden">';
+  const card=parseUfcCard(html,link)!;
+  assert.deepEqual(card.bouts,['away0:home0']);
+  for(const book of BOOKS){
+    const [a,b,c]=slatePicks(fixture('MMA').slice(0,3), 'MMA',book,now);
+    const second={path:'/event/card-b',start:start+1800_000,title:'Card B',bouts:[ufcBoutKey(b.home,b.away)]};
+    assert.deepEqual(scopeSportsSlate([a,b,c],'MMA',{ufc:[card,second]}).picks,[a]);
+    const conflict={...second,bouts:[...second.bouts,...card.bouts]};
+    assert.deepEqual(scopeSportsSlate([a,b,c],'MMA',{ufc:[card,conflict]}).picks,[b]);
+    assert.match(scopeSportsSlate([a],'MMA',{}).reason??'',/verified fight card/);
+  }
+});
+
+test('cached generation never adds later events or repeats a player across tickets',()=>{
+  for(const sport of Object.keys(SPORT_FEEDS) as FeedSport[])for(const book of BOOKS){
+    const count=entryLimits(book).min;
+    const start=Date.parse('2026-12-06T18:00:00Z');
+    const next=start+7*86_400_000;
+    const original=slatePicks(fixture(sport).slice(0,count*3),sport,book,now);
+    const picks=original.map((pick,i)=>({
+      ...pick,kickoff:new Date(i<count?start:next).toISOString(),
+      ...(sport==='NFL'?{home:'Chicago Bears',away:'Seattle Seahawks'}:{}),
+    }));
+    const first=picks.slice(0,count);
+    const alternates=first.map(pick=>({...pick,key:`alt:${pick.key}`,side:'Under'}));
+    const schedule={
+      nfl:[
+        {season:'2026',week:'13',gameday:'2026-12-06',home_team:'CHI',away_team:'SEA'},
+        {season:'2026',week:'14',gameday:'2026-12-13',home_team:'CHI',away_team:'SEA'},
+      ],
+      ufc:[first,picks.slice(count)].map((group,i)=>({
+        path:`/event/card-${i}`,title:`Card ${i}`,start:i?next:start,
+        bouts:group.map(pick=>ufcBoutKey(pick.home,pick.away)),
+      })),
+    };
+    const slate=scopeSportsSlate([...picks,...alternates],sport,schedule);
+    const options=slateOptions(slate.picks,sport,book,count);
+    const complete=options.filter(option=>option.legs.length===count);
+    assert.equal(complete.length,1,`${sport} ${book}`);
+    assert.ok(complete[0].legs.every(pick=>Date.parse(pick.kickoff)===start));
+    assert.equal(new Set(complete[0].legs.map(pick=>pick.event)).size,count);
+  }
 });
 
 test('DFS omits restricted sides and withholds base payouts for modified projections',()=>{

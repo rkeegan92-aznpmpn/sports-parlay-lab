@@ -211,7 +211,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <p id="save-paper-reason">{saveReason}</p>
         </div>}
         {paperStatus?.sport===selected&&<p role="status">{paperStatus.message}</p>}
-        {feed?.slateLabel&&<p>NFL slate · {feed.slateLabel}</p>}
+        {feed?.slateLabel&&<p>{selected} slate · {feed.slateLabel}</p>}
         {options.map(option => <article key={option.label} aria-label={option.label} className="rounded border p-3 space-y-2">
           <h3 className="font-semibold">{option.label}</h3>
           {option.missing ? <p>{option.missing}</p> : <ul className="list-disc pl-5">

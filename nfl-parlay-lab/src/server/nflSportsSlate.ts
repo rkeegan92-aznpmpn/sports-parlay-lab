@@ -12,10 +12,6 @@ let pending:Promise<Schedule>|undefined;
 let retryAt=0;
 
 export function scopeNflSportsSlate(picks:Pick[],schedule:Schedule){
-  const first=picks.reduce<Pick|undefined>((earliest,pick)=>
-    !earliest||Date.parse(pick.kickoff)<Date.parse(earliest.kickoff)?pick:earliest,undefined);
-  if(!first)return {picks,label:null};
-  const firstDay=easternDate.format(Date.parse(first.kickoff));
   const indexes=new Map<string,Map<string,Set<string>>>();
   for(const row of schedule){
     if(!/^\d{4}$/.test(row.season)||!/^\d+$/.test(row.week)||!row.home_team||!row.away_team)continue;
@@ -33,11 +29,13 @@ export function scopeNflSportsSlate(picks:Pick[],schedule:Schedule){
     const weeks=indexes.get(day)?.get(teams.map(canonicalTeam).sort().join(':'));
     if(weeks?.size===1)return [...weeks][0];
   };
-  const label=week(first);
-  return label
-    ? {picks:picks.filter(pick=>week(pick)===label),label}
-    : {picks:picks.filter(pick=>easternDate.format(Date.parse(pick.kickoff))===firstDay&&!week(pick)),
-      label:`${firstDay} (ET). NFL week unavailable, so entries are limited to this event date.`};
+  const verified=picks.flatMap(pick=>{
+    const label=week(pick);
+    return label?[{pick,label}]:[];
+  });
+  const earliest=verified.reduce<typeof verified[number]|undefined>((first,entry)=>
+    !first||Date.parse(entry.pick.kickoff)<Date.parse(first.pick.kickoff)?entry:first,undefined);
+  return {picks:verified.filter(entry=>entry.label===earliest?.label).map(entry=>entry.pick),label:earliest?.label??null};
 }
 
 export function readNflSportsSchedule(db:Database.Database):Schedule{

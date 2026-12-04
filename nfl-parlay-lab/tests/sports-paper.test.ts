@@ -8,6 +8,7 @@ import {saveSportsWager,sportsPaperHistory,sportsPaperOptionId} from '../src/ser
 import {gradeSportsLeg,gradeSportsWagers,sportsPaperReturn,type PaperSport} from '../src/server/sportsPaperGrades.ts';
 import {paperCycle,paperDashboard,reconcilePaperLedger} from '../src/server/paper.ts';
 import {nbaProjectionResolver} from '../src/server/nbaProjectionRosters.ts';
+import {ufcBoutKey} from '../src/server/ufcSportsCards.ts';
 
 const now=Date.parse('2026-12-01T18:00:00Z');
 const kickoff=new Date(now+3600_000).toISOString();
@@ -16,11 +17,16 @@ const counts={NFL:5,NBA:4,MLB:6,MMA:8};
 
 function fixture(db:Database.Database,sport:PaperSport,price=-110,count=counts[sport]){
   const data=Array.from({length:32},(_,i)=>({
-    id:String(i+101), sport_key:SPORT_FEEDS[sport].key, home_team:`Home ${i}`,away_team:`Away ${i}`,commence_time:kickoff,
+    id:String(i+101), sport_key:SPORT_FEEDS[sport].key, home_team:sport==='NFL'?'Chicago Bears':`Home ${i}`,
+    away_team:sport==='NFL'?'Seattle Seahawks':`Away ${i}`,commence_time:kickoff,
     bookmakers:[{key:'fanduel',markets:[{key:markets[sport],last_update:new Date(now-1000).toISOString(),
       outcomes:[{name:sport==='MMA'?`Home ${i}`:'Over',description:sport==='MMA'?'':`Player ${i}`,point:sport==='MMA'?null:2,
         player_id:`player:${i}`,price}]}]}],
   }));
+  if(sport==='NFL')db.prepare('INSERT OR REPLACE INTO cache VALUES (?,?,?)').run('provider:nflverse:game-schedule',
+    'season,week,gameday,home_team,away_team\n2026,13,2026-12-01,CHI,SEA\n',now);
+  if(sport==='MMA')db.prepare('INSERT OR REPLACE INTO cache VALUES (?,?,?)').run('sports-schedule:ufc-cards:v1',
+    JSON.stringify([{path:'/event/test',title:'Test card',start:Date.parse(kickoff),bouts:data.map(game=>ufcBoutKey(game.home_team,game.away_team))}]),now);
   db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)').run(`sports-slate:v1:${sport}`,JSON.stringify({data}),now);
   const option=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',count)[0];
   return {data,option,id:sportsPaperOptionId(sport,option)};
