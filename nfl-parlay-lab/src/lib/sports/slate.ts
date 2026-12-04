@@ -25,6 +25,10 @@ function participants(pick:Pick,sport:FeedSport):string[]{
     ? pick.market==='h2h'?[pick.side]:[pick.home,pick.away]
     : [];
   return [
+    ...(pick.market==='h2h'?[`moneyline:${JSON.stringify([
+      ...[identity(pick.home),identity(pick.away)].sort(),
+      ...(sport==='MLB'?[pick.mlbGamePk??pick.kickoff]:[]),
+    ])}`]:[]),
     ...names.map(name=>`name:${identity(name.normalize('NFKD').replace(/\p{M}/gu,''))}`),
     ...(pick.player&&pick.playerId?[`id:${pick.playerId}`]:[]),
   ];
@@ -81,6 +85,7 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
             : [e.home_team,e.away_team].find(value=>value===o.player_team);
           const rosterPlayer=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
             ?resolveNbaPlayer(player,o.player_id,e.home_team,e.away_team):undefined;
+          if(sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer&&(!rosterPlayer||suppliedTeam&&suppliedTeam!==rosterPlayer.team))continue;
           const team=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
             ?rosterPlayer&&(!suppliedTeam||suppliedTeam===rosterPlayer.team)?rosterPlayer.team:undefined
             :suppliedTeam;
@@ -107,9 +112,12 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
   return [...picks.values()].filter(pick=>!conflicts.has(pick.key));
 }
 
-export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count: number,mode:EntryMode='standard') {
+export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count: number,mode:EntryMode='standard',research=false) {
   if (!acceptsEntryCount(book,mode,count)) throw new RangeError('Pick count is outside the entry limits.');
-  const available = new Map(picks.filter(pick=>book==='fanduel'||paperProjection(pick)).map(pick => [pick.key, pick]));
+  const nbaResearch=research&&sport==='NBA'&&book==='underdog';
+  const available = new Map(picks.filter(pick=>book==='fanduel'||paperProjection(pick)||nbaResearch&&
+    pick.team&&pick.playerId&&pick.entryRestriction==='Entry payout unavailable'&&
+    typeof pick.pickMultiplier==='number'&&pick.pickMultiplier>0&&pick.tier!=='promo').map(pick => [pick.key, pick]));
   const rank=(pool:Pick[],index:number)=>pool.sort((a, b) => {
     // DFS prices are excluded from strategy ranking and payout calculations.
       if (book === 'fanduel') {
@@ -125,8 +133,8 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
   const identities=(pick:Pick)=>people.get(pick.key)??[];
   const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>identities(leg).some(person=>identities(pick).includes(person)))&&
     (!pick.player&&pick.market==='h2h'? !legs.some(leg=>leg.event===pick.event&&leg.market==='h2h'):true)&&
-    legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3)&&
-    (book==='fanduel'||canAddProjection(legs,pick)&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
+    (nbaResearch||legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3))&&
+    (book==='fanduel'||(nbaResearch||canAddProjection(legs,pick))&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
   function allocatePair(ranked:Pick[][]){
     const paired:Pick[][]=[[],[]];
     // Allocate the first two entries together so the first ranked strategy
@@ -180,9 +188,9 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       label: book === 'fanduel' ? label : `Entry ${index + 1}`,
       legs: complete ? legs.map(({decimal, odds, ...pick}) => book === 'fanduel' ? {...pick, decimal, odds} : pick) : [],
       theoreticalDecimal: complete && book === 'fanduel' ? legs.reduce((total, pick) => total * pick.decimal, 1) : null,
-      baseMultiplier:complete && book!=='fanduel' && legs.every(pick=>pick.baseDfs)
+      baseMultiplier:complete && !nbaResearch && book!=='fanduel' && legs.every(pick=>pick.baseDfs)
         ? dfsMultiplier(book,mode,count):null,
-      missing: complete ? null : `Found ${legs.length} of ${count} eligible picks after excluding players already used in this batch and applying ticket rules.`,
+      missing: complete ? null : `Found ${legs.length} of ${count} eligible picks after excluding players and moneyline matchups already used in this batch and applying ticket rules.`,
     };
   });
 }

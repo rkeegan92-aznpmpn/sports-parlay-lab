@@ -54,9 +54,12 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     const legs=option.legs as Pick[];
     const legIds=new Set(legs.map(l=>l.key));
     const storageSport=snapshotPaperSport(sport);
-    const history=db.prepare("SELECT legs_json FROM paper_wagers WHERE sport=? AND COALESCE(json_extract(ticket_json,'$.book'),'fanduel')=?").all(storageSport,book) as {legs_json:string}[];
-    if(history.some(w=>(JSON.parse(w.legs_json) as Pick[]).some(l=>legIds.has(l.key)))) {
-      throw new PaperError('A pick is already on a saved paper ticket for this sport.');
+    const history=db.prepare("SELECT legs_json FROM paper_wagers WHERE sport=? AND COALESCE(json_extract(ticket_json,'$.book'),'fanduel')=? AND COALESCE(json_extract(ticket_json,'$.mode'),'standard')=?").all(storageSport,book,mode) as {legs_json:string}[];
+    if(history.some(w=>{
+      const saved=JSON.parse(w.legs_json) as Pick[];
+      return saved.length===legs.length&&saved.every(leg=>legIds.has(leg.key));
+    })) {
+      throw new PaperError('This combination is already on a saved paper ticket for this sport.');
     }
     now+=Date.now()-started;
     if(legs.some(l=>Date.parse(l.kickoff)<=now || Date.parse(l.observedAt)<now-1_800_000))throw new PaperError('The quote expired before the ticket could be saved.');

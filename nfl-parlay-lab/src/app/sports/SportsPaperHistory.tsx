@@ -45,7 +45,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
     setStatus('');
     try{
       const response=action==='grade'
-        ? await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,sport,book})})
+        ? await fetch(endpoint,{method:'POST',credentials:'same-origin',redirect:'error',headers:{'Content-Type':'application/json','X-Parlay-Action':'1'},body:JSON.stringify({action,sport,book})})
         : await fetch(`${endpoint}&before=${history?.nextBefore}`);
       const result=await response.json() as History & {grading?:{providerErrors:string[]};error?:string};
       if(!response.ok)throw new Error(result.error);

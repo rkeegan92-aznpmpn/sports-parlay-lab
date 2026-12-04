@@ -65,7 +65,10 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
   } else if (Object.hasOwn(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport], leg.market)) {
     const matchingPlayer = (row: Record<string, unknown>) => name(row.player_name) === name(leg.player) && (!leg.playerId || row.player_id === leg.playerId);
     const statKey=(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport])[leg.market];
-    actual = stat(statKey, matchingPlayer);
+    if(sport==='NBA'&&statKey==='blocks_steals'){
+      const blocks=stat('blocks',matchingPlayer),steals=stat('steals',matchingPlayer);
+      if(blocks!==null&&steals!==null)actual=blocks+steals;
+    }else actual = stat(statKey, matchingPlayer);
     if(book!=='fanduel'&&sport==='NFL'&&signedProjection(leg.market)&&actual===null){
       const rows=stats.filter(row=>row.stat_type===statKey&&matchingPlayer(row));
       const value=rows[0]?.stat_value;

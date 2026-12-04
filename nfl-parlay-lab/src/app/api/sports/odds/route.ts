@@ -112,13 +112,20 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
         .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
     };
     let options;
-    try{options=slateOptions(slate.picks,sport,book,count,mode);}
+    let researchOnly=false;
+    try{
+      options=slateOptions(slate.picks,sport,book,count,mode);
+      if(sport==='NBA'&&book==='underdog'&&!options.some(option=>option.legs.length)){
+        const research=slateOptions(slate.picks,sport,book,count,mode,true);
+        if(research.some(option=>option.legs.length)){options=research;researchOnly=true;}
+      }
+    }
     catch{return NextResponse.json({status:'generation_error',error:'The generator could not process the cached selections.'},{status:500});}
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
-      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, options: options.map(option=>({
+      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
         ...option,
         ...(option.missing&&{missing:slate.reason??(slate.label?`${option.missing} Only selections from ${slate.label} are eligible for this batch.`:option.missing)}),
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
