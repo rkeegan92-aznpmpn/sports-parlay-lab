@@ -14,7 +14,7 @@ type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
 type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
-  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean};
+  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null};
 
 function ArchivedLines({archive}:{archive:Archive}){
   const [limit,setLimit]=useState(30);
@@ -211,11 +211,13 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <p id="save-paper-reason">{saveReason}</p>
         </div>}
         {paperStatus?.sport===selected&&<p role="status">{paperStatus.message}</p>}
+        {feed?.slateLabel&&<p>NFL slate · {feed.slateLabel}</p>}
         {options.map(option => <article key={option.label} aria-label={option.label} className="rounded border p-3 space-y-2">
           <h3 className="font-semibold">{option.label}</h3>
           {option.missing ? <p>{option.missing}</p> : <ul className="list-disc pl-5">
             {option.legs.map(pick => <li key={pick.key}>
               {pick.player || pick.matchup} · {pick.market.replaceAll('_', ' ')} · {book==='fanduel'?pick.side:pick.side==='Over'?'Higher':'Lower'}{pick.line !== null && ` ${pick.line}`}
+              <span className="block text-sm">{pick.matchup} · <time dateTime={pick.kickoff}>{new Date(pick.kickoff).toLocaleString()}</time></span>
             </li>)}
           </ul>}
           {option.theoreticalDecimal !== null && <p>Theoretical combined price {option.theoreticalDecimal.toFixed(2)}×</p>}

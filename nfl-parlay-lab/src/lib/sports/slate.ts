@@ -20,6 +20,16 @@ const object = (input: unknown): Record<string, unknown> => input && typeof inpu
 const array = (input: unknown): unknown[] => Array.isArray(input) ? input : [];
 const identity = (name: string) => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+function participants(pick:Pick,sport:FeedSport):string[]{
+  const names=pick.player?[pick.player]:sport==='MMA'
+    ? pick.market==='h2h'?[pick.side]:[pick.home,pick.away]
+    : [];
+  return [
+    ...names.map(name=>`name:${identity(name.normalize('NFKD').replace(/\p{M}/gu,''))}`),
+    ...(pick.player&&pick.playerId?[`id:${pick.playerId}`]:[]),
+  ];
+}
+
 export const paperProjection=(pick:Pick)=>!!(pick.baseDfs&&!pick.entryRestriction&&pick.team);
 
 export function canAddProjection(legs:Pick[],pick:Pick) {
@@ -111,8 +121,10 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       const preferred=index%2===0?'Over':'Under';
       return Number(b.side===preferred)-Number(a.side===preferred) || a.key.localeCompare(b.key);
   });
-  const participant=(pick:Pick)=>pick.player?identity(pick.player):pick.event;
-  const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>participant(leg)===participant(pick))&&
+  const people=new Map([...available.values()].map(pick=>[pick.key,participants(pick,sport)]));
+  const identities=(pick:Pick)=>people.get(pick.key)??[];
+  const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>identities(leg).some(person=>identities(pick).includes(person)))&&
+    (!pick.player&&pick.market==='h2h'? !legs.some(leg=>leg.event===pick.event&&leg.market==='h2h'):true)&&
     legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3)&&
     (book==='fanduel'||canAddProjection(legs,pick)&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
   function allocatePair(ranked:Pick[][]){
@@ -120,10 +132,16 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
     // Allocate the first two entries together so the first ranked strategy
     // cannot consume all of the usable selections from a thin slate.
     const used=new Set<string>();
+    const usedPeople=new Set<string>();
     for(let slot=0;slot<count;slot++){
       for(const index of [0,1]){
-        const pick=ranked[index].find(candidate=>!used.has(candidate.key)&&fits(paired[index],candidate));
-        if(pick){paired[index].push(pick);used.add(pick.key);}
+        const pick=ranked[index].find(candidate=>!used.has(candidate.key)&&
+          !identities(candidate).some(person=>usedPeople.has(person))&&fits(paired[index],candidate));
+        if(pick){
+          paired[index].push(pick);
+          used.add(pick.key);
+          identities(pick).forEach(person=>usedPeople.add(person));
+        }
       }
     }
     return paired;
@@ -134,9 +152,14 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
     paired=allocatePair(ranked);
     if(paired.some(legs=>legs.length<count)){
       // Use events that can feed both tickets before spending singletons.
-      const eventDepth=new Map<string,number>();
-      for(const pick of available.values())eventDepth.set(pick.event,(eventDepth.get(pick.event)??0)+1);
-      paired=allocatePair(ranked.map(pool=>pool.sort((a,b)=>eventDepth.get(b.event)!-eventDepth.get(a.event)!)));
+      const eventPlayers=new Map<string,Set<string>>();
+      for(const pick of available.values()){
+        const names=eventPlayers.get(pick.event)??new Set<string>();
+        const key=pick.playerId?`id:${pick.playerId}`:identities(pick).join('|')||pick.key;
+        names.add(key);
+        eventPlayers.set(pick.event,names);
+      }
+      paired=allocatePair(ranked.map(pool=>pool.sort((a,b)=>eventPlayers.get(b.event)!.size-eventPlayers.get(a.event)!.size)));
     }
   }
   const hasPair=paired.every(legs=>legs.length===count);
@@ -147,14 +170,19 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       if(legs.length===count)break;
     }
     const complete = legs.length === count;
-    if (complete) legs.forEach(pick => available.delete(pick.key));
+    if (complete){
+      const usedPeople=new Set(legs.flatMap(identities));
+      for(const pick of available.values()){
+        if(legs.includes(pick)||identities(pick).some(person=>usedPeople.has(person)))available.delete(pick.key);
+      }
+    }
     return {
       label: book === 'fanduel' ? label : `Entry ${index + 1}`,
       legs: complete ? legs.map(({decimal, odds, ...pick}) => book === 'fanduel' ? {...pick, decimal, odds} : pick) : [],
       theoreticalDecimal: complete && book === 'fanduel' ? legs.reduce((total, pick) => total * pick.decimal, 1) : null,
       baseMultiplier:complete && book!=='fanduel' && legs.every(pick=>pick.baseDfs)
         ? dfsMultiplier(book,mode,count):null,
-      missing: complete ? null : `Found ${legs.length} of ${count} eligible unused picks.`,
+      missing: complete ? null : `Found ${legs.length} of ${count} eligible picks after excluding players already used in this batch and applying ticket rules.`,
     };
   });
 }

@@ -7,6 +7,7 @@ import {PaperError,recordPaperWager,paperStakeCents} from './paper.ts';
 import {pendingSportsGrade,snapshotPaperSport,type PaperSport} from './sportsPaperGrades.ts';
 import type {LegGrade} from './savedGrades.ts';
 import {nbaProjectionResolver} from './nbaProjectionRosters.ts';
+import {readNflSportsSchedule,scopeNflSportsSlate} from './nflSportsSlate.ts';
 
 type Db = Database.Database;
 type SnapshotOption = ReturnType<typeof slateOptions>[number];
@@ -30,7 +31,8 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
       throw new PaperError('The projection snapshot has expired.');
     }
     const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(db,now):undefined;
-    const picks=slatePicks(snapshot?.data,sport,book,now,resolvePlayer);
+    const board=slatePicks(snapshot?.data,sport,book,now,resolvePlayer);
+    const picks=sport==='NFL'?scopeNflSportsSlate(board,readNflSportsSchedule(db)).picks:board;
     let option:SnapshotOption|undefined;
     if(selection&&book!=='fanduel'){
       const byKey=new Map(picks.map(pick=>[pick.key,pick]));

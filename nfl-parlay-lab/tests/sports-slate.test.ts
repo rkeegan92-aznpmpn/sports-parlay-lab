@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type FeedSport } from '../src/lib/sports/slate.ts';
 import {entryLimits} from '../src/lib/sports/dfs.ts';
+import {scopeNflSportsSlate} from '../src/server/nflSportsSlate.ts';
 
 const now = Date.parse('2026-12-01T18:00:00Z');
 const timestamp = new Date(now - 300_000).toISOString();
@@ -43,6 +44,57 @@ test('live, expired, suspended and duplicated quotes cannot supply missing picks
   const picks = slatePicks([live, expired, suspended, valid, valid], 'NBA', 'fanduel', now);
   assert.equal(picks.length, 1);
   assert.ok(slateOptions(picks, 'NBA', 'fanduel', 4).every(option => option.legs.length === 0 && option.missing));
+});
+
+test('cached alternate props cannot reuse players across strategies, books, sports or entry sizes',()=>{
+  for(const sport of Object.keys(SPORT_FEEDS) as FeedSport[])for(const book of BOOKS){
+    const data=fixture(sport);
+    if(sport==='MMA'&&book==='fanduel'){
+      for(const event of data){
+        const row=event.bookmakers[0].markets[0];
+        row.key='player_significant_strikes';
+        row.outcomes[0].description=event.home_team;
+      }
+    }
+    for(const mode of book==='fanduel'?['standard'] as const:['standard','flex'] as const){
+      const {min,max}=entryLimits(book,mode);
+      for(let count=min;count<=max;count++){
+        const unique=slatePicks(data.slice(0,2*count-1),sport,book,now);
+        const duplicates=unique.map(pick=>({...pick,key:`alternate:${pick.key}`,market:'other_prop',side:'Under',
+          player:pick.player.toUpperCase()}));
+        const options=slateOptions([...unique,...duplicates],sport,book,count,mode);
+        const complete=options.filter(option=>option.legs.length);
+        assert.equal(complete.length,1);
+        assert.equal(new Set(complete.flatMap(option=>option.legs.map(pick=>pick.playerId))).size,count);
+        assert.ok(options.filter(option=>!option.legs.length).every(option=>option.missing?.includes('batch')));
+      }
+    }
+  }
+});
+
+test('MMA fight totals reserve both fighters and named fighter props also match by ID',()=>{
+  const picks=slatePicks(fixture('MMA'), 'MMA','fanduel',now).slice(0,4);
+  const duplicate={...picks[0],key:'rematch',event:'rematch',home:'Different Opponent',away:picks[0].home};
+  assert.equal(slateOptions([...picks,duplicate],'MMA','fanduel',4).filter(option=>option.legs.length).length,1);
+  const byId=slatePicks(fixture('MMA').slice(0,3),'MMA','prizepicks',now);
+  const alias={...byId[0],key:'alias',event:'bout-4',player:'Book alias',market:'player_takedowns'};
+  assert.equal(slateOptions([...byId,alias],'MMA','prizepicks',2).filter(option=>option.legs.length).length,1);
+});
+
+test('NFL generation uses the earliest verified week, including Wednesday games and UTC spillover',()=>{
+  const [a,b,c]=slatePicks(fixture('NFL'),'NFL','fanduel',now);
+  const picks=[
+    {...a,home:'Pittsburgh Steelers',away:'Kansas City Chiefs',kickoff:'2024-12-25T18:00:00Z'},
+    {...b,home:'Chicago Bears',away:'Seattle Seahawks',kickoff:'2024-12-27T01:15:00Z'},
+    {...c,home:'Baltimore Ravens',away:'Cleveland Browns',kickoff:'2025-01-04T21:30:00Z'},
+  ];
+  const schedule=[
+    {season:'2024',week:'17',gameday:'2024-12-25',home_team:'PIT',away_team:'KC'},
+    {season:'2024',week:'17',gameday:'2024-12-26',home_team:'CHI',away_team:'SEA'},
+    {season:'2024',week:'18',gameday:'2025-01-04',home_team:'BAL',away_team:'CLE'},
+  ];
+  assert.deepEqual(scopeNflSportsSlate(picks,schedule),{picks:picks.slice(0,2),label:'2024 Week 17'});
+  assert.deepEqual(scopeNflSportsSlate(picks,[]).picks,picks.slice(0,1));
 });
 
 test('DFS omits restricted sides and withholds base payouts for modified projections',()=>{

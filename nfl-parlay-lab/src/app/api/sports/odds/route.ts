@@ -9,6 +9,7 @@ import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
 import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts';
 import {sportsScheduleStatus} from '@/server/sportsScheduleStatus.ts';
 import {nbaProjectionResolver,prepareNbaProjectionRosters} from '@/server/nbaProjectionRosters.ts';
+import {loadNflSportsSchedule,scopeNflSportsSlate} from '@/server/nflSportsSlate.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -86,6 +87,8 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const now=Date.now();
     const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(getDb(),now):undefined;
     const picks = slatePicks(active?snapshot?.data:null, sport, book,now,resolvePlayer);
+    const nflSchedule=sport==='NFL'&&picks.length?await loadNflSportsSchedule(getDb()):[];
+    const slate=sport==='NFL'?scopeNflSportsSlate(picks,nflSchedule):{picks,label:null};
     const legacy=!snapshot&&sport==='NFL'&&book==='fanduel'&&key?archivedFullPropLine(getDb(),key):null;
     const archived=legacy?{
       fetchedAt:new Date(legacy.at).toISOString(),
@@ -103,17 +106,17 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
       missingMarkets:snapshot?.missingMarkets??[],
       unsupportedMarkets:researchMarkets[sport],
-      projections:[...picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook,now,resolvePlayer).map(pick=>({pick,book:otherBook}))]
+      projections:[...slate.picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook,now,resolvePlayer).map(pick=>({pick,book:otherBook}))]
         .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
     };
     let options;
-    try{options=slateOptions(picks,sport,book,count,mode);}
+    try{options=slateOptions(slate.picks.filter(pick=>Date.parse(pick.kickoff)>Date.now()&&Date.parse(pick.observedAt)>=Date.now()-TTL_MS),sport,book,count,mode);}
     catch{return NextResponse.json({status:'generation_error',error:'The generator could not process the cached selections.'},{status:500});}
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
-      ...browse,pickCount: picks.length, options: options.map(option=>({
+      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, options: options.map(option=>({
         ...option,
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
       })),
