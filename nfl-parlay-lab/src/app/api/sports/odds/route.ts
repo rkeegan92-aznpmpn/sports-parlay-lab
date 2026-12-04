@@ -8,6 +8,7 @@ import { isPaperSport } from '@/server/sportsPaperGrades.ts';
 import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
 import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts';
 import {sportsScheduleStatus} from '@/server/sportsScheduleStatus.ts';
+import {nbaProjectionResolver,prepareNbaProjectionRosters} from '@/server/nbaProjectionRosters.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -78,8 +79,13 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
         error = 'PropLine refresh failed. The previous snapshot was retained.';
       }
     }
+    if(sport==='NBA'&&book!=='fanduel'&&snapshotIsFresh()){
+      await prepareNbaProjectionRosters(getDb(),snapshot?.data,Date.now());
+    }
     const active=snapshotIsFresh();
-    const picks = slatePicks(active?snapshot?.data:null, sport, book);
+    const now=Date.now();
+    const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(getDb(),now):undefined;
+    const picks = slatePicks(active?snapshot?.data:null, sport, book,now,resolvePlayer);
     const legacy=!snapshot&&sport==='NFL'&&book==='fanduel'&&key?archivedFullPropLine(getDb(),key):null;
     const archived=legacy?{
       fetchedAt:new Date(legacy.at).toISOString(),
@@ -97,7 +103,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
       missingMarkets:snapshot?.missingMarkets??[],
       unsupportedMarkets:researchMarkets[sport],
-      projections:[...picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook).map(pick=>({pick,book:otherBook}))]
+      projections:[...picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook,now,resolvePlayer).map(pick=>({pick,book:otherBook}))]
         .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
     };
     let options;

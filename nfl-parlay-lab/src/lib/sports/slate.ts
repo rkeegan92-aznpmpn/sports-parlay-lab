@@ -33,7 +33,10 @@ export function sportsbookMarkets(sport:FeedSport){
   return sport==='NFL'?configured:[...new Set([...configured,...Object.keys(projectionStats[sport])])];
 }
 
-export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Date.now()): Pick[] {
+export type NbaPlayerResolver = (player:string, playerId:unknown, home:string, away:string) =>
+  {team:string;playerId:string}|undefined;
+
+export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Date.now(), resolveNbaPlayer?:NbaPlayerResolver): Pick[] {
   const markets = new Set(sportsbookMarkets(sport));
   const picks = new Map<string, Pick>();
   const conflicts = new Set<string>();
@@ -64,8 +67,13 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
             : !['Over', 'Under'].includes(o.name) || line === null || (!gameMarket && !identity(player))) continue;
           const key = JSON.stringify([event, identity(player), m.key, o.name, line]);
           const odds=book==='fanduel'?o.price as number:0;
-          const team=sport==='MMA'?[e.home_team,e.away_team].find(fighter=>identity(fighter)===identity(player))
+          const suppliedTeam=sport==='MMA'?[e.home_team,e.away_team].find(fighter=>identity(fighter)===identity(player))
             : [e.home_team,e.away_team].find(value=>value===o.player_team);
+          const rosterPlayer=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
+            ?resolveNbaPlayer(player,o.player_id,e.home_team,e.away_team):undefined;
+          const team=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
+            ?rosterPlayer&&(!suppliedTeam||suppliedTeam===rosterPlayer.team)?rosterPlayer.team:undefined
+            :suppliedTeam;
           const tier=o.dfs_odds_type??m.dfs_odds_type;
           const lineType=o.line_type??m.line_type;
           const pickMultiplier=typeof o.payout_multiplier==='number'&&Number.isFinite(o.payout_multiplier)?o.payout_multiplier:undefined;
@@ -75,7 +83,7 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
             : !baseDfs||lineType==='alternate'?'Entry payout unavailable'
             : book==='underdog'&&sport==='MLB'&&m.key.startsWith('batter_')&&!/^mlb:\d+$/.test(String(o.player_id))
               ?'Starting lineup verification unavailable':undefined;
-          const pick:Pick = { key, event, sportKey:typeof e.sport_key==='string'?e.sport_key:SPORT_FEEDS[sport].key, matchup: `${e.away_team} vs ${e.home_team}`, player, market: m.key, side: o.name, line, decimal: book==='fanduel'?americanToDecimal(odds):0, odds, kickoff: e.commence_time, home: e.home_team, away: e.away_team, playerId: typeof o.player_id === 'string' ? o.player_id : null, observedAt: timestamp, team,
+          const pick:Pick = { key, event, sportKey:typeof e.sport_key==='string'?e.sport_key:SPORT_FEEDS[sport].key, matchup: `${e.away_team} vs ${e.home_team}`, player, market: m.key, side: o.name, line, decimal: book==='fanduel'?americanToDecimal(odds):0, odds, kickoff: e.commence_time, home: e.home_team, away: e.away_team, playerId: rosterPlayer?.playerId??(typeof o.player_id === 'string' ? o.player_id : null), observedAt: timestamp, team,
             ...(book==='fanduel'?{}:{baseDfs,lineType:typeof lineType==='string'?lineType:undefined,tier:typeof tier==='string'?tier:undefined,pickMultiplier,entryRestriction}),
             mlbGamePk:typeof e.mlb_game_pk==='number'&&Number.isSafeInteger(e.mlb_game_pk)&&e.mlb_game_pk>0?e.mlb_game_pk:undefined };
           const previous = picks.get(key);

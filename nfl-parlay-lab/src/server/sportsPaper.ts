@@ -6,6 +6,7 @@ import {DFS_PAYOUT_VERSION,dfsMultiplier,type EntryMode} from '../lib/sports/dfs
 import {PaperError,recordPaperWager,paperStakeCents} from './paper.ts';
 import {pendingSportsGrade,snapshotPaperSport,type PaperSport} from './sportsPaperGrades.ts';
 import type {LegGrade} from './savedGrades.ts';
+import {nbaProjectionResolver} from './nbaProjectionRosters.ts';
 
 type Db = Database.Database;
 type SnapshotOption = ReturnType<typeof slateOptions>[number];
@@ -28,7 +29,8 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     if(book!=='fanduel'&&(!snapshot||!(Math.abs(now-Date.parse(snapshot.fetchedAt))<1_800_000))) {
       throw new PaperError('The projection snapshot has expired.');
     }
-    const picks=slatePicks(snapshot?.data,sport,book,now);
+    const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(db,now):undefined;
+    const picks=slatePicks(snapshot?.data,sport,book,now,resolvePlayer);
     let option:SnapshotOption|undefined;
     if(selection&&book!=='fanduel'){
       const byKey=new Map(picks.map(pick=>[pick.key,pick]));

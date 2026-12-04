@@ -7,6 +7,7 @@ import {slateOptions,slatePicks,SPORT_FEEDS} from '../src/lib/sports/slate.ts';
 import {saveSportsWager,sportsPaperHistory,sportsPaperOptionId} from '../src/server/sportsPaper.ts';
 import {gradeSportsLeg,gradeSportsWagers,sportsPaperReturn,type PaperSport} from '../src/server/sportsPaperGrades.ts';
 import {paperCycle,paperDashboard,reconcilePaperLedger} from '../src/server/paper.ts';
+import {nbaProjectionResolver} from '../src/server/nbaProjectionRosters.ts';
 
 const now=Date.parse('2026-12-01T18:00:00Z');
 const kickoff=new Date(now+3600_000).toISOString();
@@ -173,16 +174,26 @@ test('custom Higher and Lower paper picks are isolated by platform and settle in
   db.exec(SCHEMA);
   try{
     const {data}=fixture(db,'NBA');
+    const homeTeams=['Atlanta Hawks','Boston Celtics','Dallas Mavericks'];
     const board=data.slice(0,3).map((game,index)=>({
-      ...game,bookmakers:['prizepicks','underdog'].map(key=>({key,markets:[{
+      ...game,home_team:homeTeams[index],away_team:'Brooklyn Nets',bookmakers:['prizepicks','underdog'].map(key=>({key,markets:[{
         key:'player_steals',last_update:new Date(now-1000).toISOString(),outcomes:[{
           name:index===0?'Under':'Over',description:`Athlete ${index}`,point:1.5,
-          player_team:game.home_team,dfs_odds_type:'standard',payout_multiplier:index===2?0.8:1,
+          dfs_odds_type:'standard',payout_multiplier:index===2?0.8:1,
         }],
       }]})),
     }));
+    const putRoster=db.prepare('INSERT INTO cache VALUES (?,?,?)');
+    for(const [index,id] of [2737,2738,2742].entries()){
+      putRoster.run(`nba-roster:v1:2026:${id}`,JSON.stringify([{name:`athlete${index}`,id:`nba:${index+1}`}]),now);
+    }
+    putRoster.run('nba-roster:v1:2026:2751',JSON.stringify([{name:'athlete2',id:'nba:99'}]),now);
     db.prepare('INSERT INTO cache VALUES (?,?,?)').run('sports-slate:dfs-v1:NBA',JSON.stringify({data:board,fetchedAt:new Date(now).toISOString()}),now);
-    const picks=slatePicks(board,'NBA','underdog',now);
+    const resolve=nbaProjectionResolver(db,now);
+    assert.equal(resolve('Athlete 2',null,'Dallas Mavericks','Brooklyn Nets'),undefined);
+    assert.equal(resolve('Athlete 0','nba:99','Atlanta Hawks','Brooklyn Nets'),undefined);
+    assert.deepEqual(resolve('Athlete 2','nba:3','Dallas Mavericks','Brooklyn Nets'),{team:'Dallas Mavericks',playerId:'nba:3'});
+    const picks=slatePicks(board,'NBA','underdog',now,resolve);
     const keys=picks.slice(0,2).map(pick=>pick.key);
     assert.throws(()=>saveSportsWager(db,'NBA','Custom entry',2,'',now,'underdog','standard',[keys[0],picks[2].key]),/current eligible/);
     for(const book of ['prizepicks','underdog'] as const){
@@ -193,7 +204,7 @@ test('custom Higher and Lower paper picks are isolated by platform and settle in
     assert.equal(sportsPaperHistory(db,'NBA',undefined,'fanduel').wagers.length,0);
     const finalAt=now+3600_000*3;
     for(const [index,game] of board.slice(0,2).entries()){
-      const result={...game,status:'final',stats:[{player_name:`Athlete ${index}`,stat_type:'steals',stat_value:index*2}]};
+      const result={...game,status:'final',stats:[{player_name:`Athlete ${index}`,player_id:`nba:${index+1}`,stat_type:'steals',stat_value:index*2}]};
       db.prepare('INSERT INTO cache VALUES (?,?,?)').run(`sports-paper-stats:v1:NBA:${game.id}`,JSON.stringify(result),finalAt);
     }
     db.prepare('UPDATE paper_settings SET enabled=0 WHERE id=1').run();
