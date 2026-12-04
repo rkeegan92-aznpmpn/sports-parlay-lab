@@ -21,17 +21,53 @@ export async function loadSportsScheduleStatus(sport:ScheduleSport,f:typeof fetc
   const end=easternDay.format(now+14*86400000);
   const window=sport==='NBA'?'day':'fortnight';
   const dates=day.replaceAll('-','')+(window==='day'?'':`-${end.replaceAll('-','')}`);
-  const response=await f(`https://site.api.espn.com/apis/site/v2/sports/${espnPath[sport]}/scoreboard?dates=${dates}`,options);
-  if(!response.ok)return scheduleFailure(sport,new ScheduleProbeError(`HTTP ${response.status}`));
-  const events=(await response.json())?.events;
-  if(!Array.isArray(events))return scheduleFailure(sport,new ScheduleProbeError('missing events array'));
-  const count=events.filter(event=>Date.parse(event?.date)>now&&event?.status?.type?.state==='pre').length;
+  let count:number;
+  try {
+    const response=await f(`https://site.api.espn.com/apis/site/v2/sports/${espnPath[sport]}/scoreboard?dates=${dates}`,options);
+    if(!response.ok)throw new ScheduleProbeError(`HTTP ${response.status}`);
+    const events=(await response.json())?.events;
+    if(!Array.isArray(events))throw new ScheduleProbeError('missing events array');
+    count=events.filter(event=>Date.parse(event?.date)>now&&event?.status?.type?.state==='pre').length;
+  } catch(error) {
+    scheduleFailure(sport,error,'ESPN');
+    try {
+      count=await leagueScheduleCount(sport,day,now,f);
+    } catch(fallbackError) {
+      return scheduleFailure(sport,fallbackError,sport==='NBA'?'NBA.com':'UFC.com');
+    }
+  }
   return {state:count?'upcoming':'no-upcoming',count,window};
+}
+
+async function leagueScheduleCount(sport:'NBA'|'MMA',day:string,now:number,f:typeof fetch):Promise<number>{
+  const url=sport==='NBA'?`https://www.nba.com/games?date=${day}`:'https://www.ufc.com/events';
+  const response=await f(url,{signal:AbortSignal.timeout(6500),redirect:'error',cache:'no-store'});
+  if(!response.ok)throw new ScheduleProbeError(`HTTP ${response.status}`);
+  const html=await response.text();
+  if(sport==='NBA'){
+    const data=html.match(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/)?.[1];
+    if(!data)throw new ScheduleProbeError('missing game data');
+    const page=JSON.parse(data)?.props?.pageProps;
+    const modules=page?.gameCardFeed?.modules;
+    if(page?.hasError!==false||page.selectedDate!==day||!Array.isArray(modules)||modules.some(module=>!Array.isArray(module?.cards))){
+      throw new ScheduleProbeError('invalid game feed');
+    }
+    return new Set(modules.flatMap(module=>module.cards).filter(card=>card?.cardType==='game'&&
+      card.cardData?.leagueId==='00'&&card.cardData.gameStatus===1&&Date.parse(card.cardData.gameTimeUtc)>now)
+      .map(card=>card.cardData.gameId).filter(id=>typeof id==='string'&&/^\d{10}$/.test(id))).size;
+  }
+  const cards=[...html.matchAll(/<div\b[^>]*\bclass="[^"]*\bc-card-event--result__date\b[^"]*"[^>]*>/g)];
+  const starts=cards.map(([card])=>{
+    const slots=[...card.matchAll(/\bdata-(?:main|prelims|early)-card-timestamp="(\d{10})"/g)];
+    return Math.min(...slots.map(slot=>Number(slot[1])*1000));
+  }).filter(Number.isFinite);
+  if(!starts.length)throw new ScheduleProbeError('missing event times');
+  return new Set(starts.filter(start=>start>now&&start<=now+14*86400000)).size;
 }
 
 class ScheduleProbeError extends Error {}
 
-function scheduleFailure(sport:ScheduleSport,error:unknown):ScheduleStatus {
+function scheduleFailure(sport:ScheduleSport,error:unknown,source='MLB Stats API'):ScheduleStatus {
   const cause=error instanceof Error ? error.cause : null;
   const code=cause && typeof cause==='object' && 'code' in cause ? cause.code : null;
   const reason=error instanceof ScheduleProbeError ? error.message
@@ -39,7 +75,7 @@ function scheduleFailure(sport:ScheduleSport,error:unknown):ScheduleStatus {
     : error instanceof SyntaxError ? 'invalid JSON'
     : error instanceof Error&&error.name==='TimeoutError' ? 'timeout'
     : 'request failed';
-  console.warn(`[public schedule] ${sport}: ${reason}`);
+  console.warn(`[public schedule] ${sport} ${source}: ${reason}`);
   return {state:'unavailable'};
 }
 
