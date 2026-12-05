@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {SCHEMA} from '../src/server/db.ts';
 import {apiAccess,takeRequestSlot} from '../src/server/requestSecurity.ts';
-import {meteredFetch} from '../src/server/providerQuota.ts';
+import {meteredFetch,providerBudget} from '../src/server/providerQuota.ts';
 
 const password='simulated-test-administrator-secret';
 const auth='Basic '+Buffer.from('admin:'+password).toString('base64');
@@ -112,7 +112,11 @@ test('provider egress honors local quotas, upstream exhaustion and cache-only mo
     const paid=meteredFetch(db,'propline','fixture-key',mock,()=>now);
     await assert.rejects(()=>paid('https://example.invalid'),/destination/);
     assert.equal((await paid(url)).status,200);
-    assert.equal((await paid(url)).status,429);
+    const denied=await paid(url);
+    assert.equal(denied.status,429);
+    assert.equal(denied.headers.get('x-parlay-quota-block'),'daily-limit');
+    assert.deepEqual(providerBudget(db,'propline','fixture-key',now),
+      {limit:1,remaining:0,resetAt:86_400_000,cooldownUntil:null});
     assert.equal(calls,1);
     process.env.PARLAY_PROPLINE_DAILY_LIMIT='5';
     assert.equal((await paid(url)).status,200);
@@ -128,4 +132,25 @@ test('provider egress honors local quotas, upstream exhaustion and cache-only mo
     }
     db.close();
   }
+});
+
+test('a PropLine burst limit with 983 upstream requests remaining does not block until midnight',async()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  let now=3_600_000,calls=0;
+  const url='https://api.prop-line.com/v1/sports/football_nfl/odds';
+  const paid=meteredFetch(db,'propline','burst-fixture',async()=>{
+    calls++;
+    return new Response(null,{status:calls===1?429:200,headers:{
+      'x-daily-remaining':'983','x-daily-reset':'86400','retry-after':'60',
+    }});
+  },()=>now);
+  try{
+    assert.equal((await paid(url)).status,429);
+    assert.equal((await paid(url)).headers.get('x-parlay-quota-block'),'cooldown');
+    assert.equal(providerBudget(db,'propline','burst-fixture',now).cooldownUntil,now+60_000);
+    now+=60_000;
+    assert.equal((await paid(url)).status,200);
+    assert.equal(calls,2);
+  }finally{db.close();}
 });

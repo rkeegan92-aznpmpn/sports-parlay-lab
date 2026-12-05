@@ -9,35 +9,54 @@ const providers={
   odds:{host:'api.the-odds-api.com',limit:20,env:'PARLAY_ODDS_DAILY_LIMIT',remaining:'x-requests-remaining'},
 } as const;
 type Provider=keyof typeof providers;
-const deny=(retry:number)=>Response.json({error:'Provider requests are paused by the local quota policy.'},
-  {status:429,headers:{'Retry-After':String(retry),'Cache-Control':'no-store'}});
+const scopeKey=(provider:Provider,key:string)=>provider+':'+createHash('sha256').update(key).digest('hex').slice(0,24);
+const providerLimit=(provider:Provider)=>{
+  const {env,limit}=providers[provider];
+  const raw=process.env[env];
+  return raw===undefined?limit:/^\d{1,5}$/.test(raw)?Number(raw):0;
+};
+
+export function providerBudget(db:Database.Database,provider:Provider,key:string,now=Date.now()){
+  const scope=scopeKey(provider,key);
+  const start=Math.floor(now/day)*day;
+  const counter=db.prepare('SELECT used FROM request_limits WHERE bucket=? AND window_start=?')
+    .get('provider:'+scope,start) as {used:number}|undefined;
+  const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
+  const limit=providerLimit(provider);
+  return {limit,remaining:Math.max(0,limit-(counter?.used??0)),resetAt:start+day,
+    cooldownUntil:pause&&pause.until_ms>now?pause.until_ms:null};
+}
+
+const deny=(retry:number,reason:string)=>Response.json({error:'Provider requests are paused by the local quota policy.'},
+  {status:429,headers:{'Retry-After':String(retry),'Cache-Control':'no-store','X-Parlay-Quota-Block':reason}});
 
 /** Reserve a request before calling the upstream, including pagination, retries and collector calls. */
 export function meteredFetch(db:Database.Database,provider:Provider,key:string,f:typeof fetch=fetch,clock:()=>number=Date.now):typeof fetch {
   const config=providers[provider];
-  const scope=provider+':'+createHash('sha256').update(key).digest('hex').slice(0,24);
+  const scope=scopeKey(provider,key);
   return async(input,init)=>{
     const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
     if(url.origin!==`https://${config.host}`||url.username||url.password)throw new Error('Unexpected provider destination.');
-    const rawLimit=process.env[config.env];
-    const limit=rawLimit===undefined?config.limit:/^\d{1,5}$/.test(rawLimit)?Number(rawLimit):0;
-    if(process.env.PARLAY_CACHE_ONLY==='1'||limit===0)return deny(3600);
+    const limit=providerLimit(provider);
+    if(process.env.PARLAY_CACHE_ONLY==='1'||limit===0)return deny(3600,'disabled');
     const now=clock();
     const retry=db.transaction(()=>{
       const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
-      if(pause&&pause.until_ms>now)return Math.ceil((pause.until_ms-now)/1000);
-      return takeRequestSlot(db,'provider:'+scope,limit,day,now);
+      if(pause&&pause.until_ms>now)return deny(Math.ceil((pause.until_ms-now)/1000),'cooldown');
+      const seconds=takeRequestSlot(db,'provider:'+scope,limit,day,now);
+      return seconds===null?null:deny(seconds,'daily-limit');
     }).immediate();
-    if(retry!==null)return deny(retry);
+    if(retry!==null)return retry;
     const response=await f(input,{...init,redirect:'error'});
     const remaining=response.headers.get(config.remaining);
-    if(response.status===429||remaining!==null&&/^0(?:\.0+)?$/.test(remaining)){
+    const exhausted=remaining!==null&&/^0(?:\.0+)?$/.test(remaining);
+    if(response.status===429||exhausted){
       const retryAfter=response.headers.get('retry-after');
       const reset=response.headers.get('x-daily-reset');
       const retryAt=retryAfter&&/^\d+$/.test(retryAfter)?now+1000*Number(retryAfter):Date.parse(retryAfter??'');
       const resetAt=reset&&/^\d+$/.test(reset)?Number(reset)*1000:Date.parse(reset??'');
-      const until=Math.max(now+(remaining!==null&&/^0(?:\.0+)?$/.test(remaining)?3600_000:60_000),
-        Number.isSafeInteger(retryAt)?retryAt:0,Number.isSafeInteger(resetAt)?resetAt:0);
+      const until=Math.max(now+(exhausted&&!Number.isSafeInteger(resetAt)?3600_000:60_000),
+        Number.isSafeInteger(retryAt)?retryAt:0,exhausted&&Number.isSafeInteger(resetAt)?resetAt:0);
       db.prepare('INSERT INTO provider_cooldowns(provider,until_ms) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)').run(scope,until);
     }
     return response;
