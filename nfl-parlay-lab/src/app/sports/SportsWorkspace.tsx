@@ -13,6 +13,7 @@ const bookNames: Record<Book, string> = {fanduel:'FanDuel', prizepicks:'PrizePic
 type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
 type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
+  quotaBudget?:{limit:number;remaining:number;resetAt:number;cooldownUntil:number|null}|null;
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
   archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean};
 
@@ -94,11 +95,15 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   }
   async function load(endpoint: string, method: 'GET' | 'POST', generate=false) {
     const id = ++requestId.current;
-    setLoaded(null);
+    if(method==='GET')setLoaded(null);
     setGeneration(generate?{endpoint,message:'Generating from cached odds…'}:null);
     try {
-      const response = await fetch(endpoint, {method, cache:'no-store'});
+      const response = await fetch(endpoint, {method, cache:'no-store',credentials:'same-origin',redirect:'error',
+        ...(method==='POST'&&{headers:{'X-Parlay-Action':'1'}})});
       const result = await response.json() as Feed;
+      if(!response.ok)throw new Error(response.status===401?'Use Administrator sign-in, then try refreshing again.'
+        :response.status===403?'Refresh was blocked. Reopen the workspace from the app’s main address and try again.'
+        :result.error||`Could not load the odds snapshot (HTTP ${response.status}).`);
       if (id === requestId.current) {
         setLoaded({endpoint,feed:result});
         if (generate) {
@@ -106,9 +111,10 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           setGeneration({endpoint,message:generated?`Generated ${generated} ${count}-pick ${generated===1?'ticket':'tickets'} from cached odds.`:'No eligible tickets could be generated from cached odds.'});
         }
       }
-    } catch {
+    } catch (error) {
       if (id === requestId.current) {
-        setLoaded({endpoint,feed:{status:'unavailable', error:'Could not load PropLine snapshot.'}});
+        const message=error instanceof Error?error.message:'Could not load PropLine snapshot.';
+        setLoaded(previous=>({endpoint,feed:{...(method==='POST'&&previous?.endpoint===endpoint?previous.feed:{status:'unavailable'}),error:message}}));
         setGeneration(null);
       }
     }
@@ -204,7 +210,10 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <p>Last fetched: {feed?.fetchedAt ? new Date(feed.fetchedAt).toLocaleString() : 'Not yet'}</p>
           {feed?.keyConfigured===false&&<p>PropLine credentials are not configured on the server.</p>}
           {feed?.cacheOnly&&<p>Cache-only is enabled. Use Demo mode or Manual projections for practice.</p>}
-          {feed?.quotaRemaining != null && <p>API requests remaining today: {feed.quotaRemaining}</p>}
+          {feed?.quotaRemaining != null && <p>PropLine reported {feed.quotaRemaining} requests remaining when this snapshot was fetched.</p>}
+          {feed?.quotaBudget&&<p>App refresh budget: {feed.quotaBudget.remaining} of {feed.quotaBudget.limit} requests left.
+            Resets {new Date(feed.quotaBudget.resetAt).toLocaleString()}.
+            {feed.quotaBudget.cooldownUntil&&` Provider cooldown until ${new Date(feed.quotaBudget.cooldownUntil).toLocaleString()}.`}</p>}
           {feed?.error && <p>{feed.error}</p>}
         </div>
         {feed?.archive?.lines.length? <ArchivedLines key={endpoint} archive={feed.archive}/>:null}

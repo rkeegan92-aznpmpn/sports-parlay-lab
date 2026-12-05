@@ -1,4 +1,4 @@
-import {meteredFetch} from '@/server/providerQuota.ts';
+import {meteredFetch,providerBudget} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
@@ -16,6 +16,18 @@ export const dynamic = 'force-dynamic';
 type Snapshot = { fetchedAt: string; data: unknown[]; quotaRemaining: string | null; missingMarkets?:string[] };
 const TTL_MS = 30 * 60 * 1000;
 const pending = new Map<string, Promise<Snapshot>>();
+class RefreshFailure extends Error {}
+
+function refreshFailure(response:Response){
+  switch(response.headers.get('x-parlay-quota-block')){
+    case 'disabled':return 'PropLine refresh is disabled by this app’s quota settings.';
+    case 'daily-limit':return 'This app has used its daily PropLine request budget. Refresh is available after the app budget resets.';
+    case 'cooldown':return 'PropLine refresh is paused after a rate limit. Try again after the cooldown ends.';
+  }
+  if(response.status===401||response.status===403)return 'PropLine rejected the configured credential or denied access to this feed.';
+  if(response.status===429)return 'PropLine rate-limited the request.';
+  return `PropLine refresh returned HTTP ${response.status}.`;
+}
 
 async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: string): Promise<Snapshot> {
   const existing = pending.get(cacheKey);
@@ -27,9 +39,9 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
     // Bulk odds returns the full event array. Alternate lines ride their base market.
     url.search = new URLSearchParams({ markets, bookmakers: book==='fanduel'?BOOKS.join(','):'prizepicks,underdog', max_age: '1800' }).toString();
     const response = await meteredFetch(getDb(),'propline',key)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
-    if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
+    if (!response.ok) throw new RefreshFailure(refreshFailure(response));
     const data: unknown = await response.json();
-    if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new Error('Provider returned an invalid snapshot.');
+    if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new RefreshFailure('PropLine returned an invalid snapshot.');
     const missing=new Set(response.headers.get('x-propline-missing-markets')?.split(',').map(value=>value.trim()));
     const quota=response.headers.get('x-daily-remaining');
     const snapshot = { fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
@@ -75,9 +87,11 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       try {
         snapshot = await refresh(sport, book, key, cacheKey);
         status = 'updated';
-      } catch {
+      } catch (failure) {
         status = 'unavailable';
-        error = 'PropLine refresh failed. The previous snapshot was retained.';
+        const reason=failure instanceof RefreshFailure?failure.message:'Could not complete the PropLine refresh or save its snapshot.';
+        console.warn('[sports odds refresh]',{sport,book,reason});
+        error = snapshot?`${reason} The previous snapshot was retained.`:reason;
       }
     }
     if(sport==='NBA'&&book!=='fanduel'&&snapshotIsFresh()){
@@ -124,6 +138,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
+      quotaBudget: key?providerBudget(getDb(),'propline',key):null,
       archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
       ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
         ...option,
