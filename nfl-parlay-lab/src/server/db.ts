@@ -1,3 +1,4 @@
+import { auditLegacyPropLineHold } from './propLineLegacyRepair.ts';
 import {PAPER_SCHEMA,ensurePaperStake} from './paperSchema.ts';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
@@ -86,6 +87,8 @@ export function getDb() {
   const connection = new Database(file);
   try {
     initializeDatabase(connection);
+    const propLineKey=process.env.PROPLINE_API_KEY?.trim();
+    if(propLineKey)auditLegacyPropLineHold(connection,propLineKey);
     db = connection;
     return db;
   } catch (error) {

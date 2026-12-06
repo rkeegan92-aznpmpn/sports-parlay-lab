@@ -1,3 +1,4 @@
+import {legacyPropLineAudit} from '@/server/propLineLegacyRepair.ts';
 import {oddsCacheOnly} from '@/server/providerMode.ts';
 import {dailyResetTime,meteredFetch,providerBudget,MAX_PROPLINE_DAILY_LIMIT,setPropLineDailyLimit} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
@@ -143,6 +144,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       quotaResetAt:snapshot?.quotaResetAt??null,
+      legacyCooldownAudit:key?legacyPropLineAudit(getDb(),key):null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
       archive:archived,cacheOnly:oddsCacheOnly(),manualRefreshEnabled:!!key,keyConfigured:!!key,
       ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
