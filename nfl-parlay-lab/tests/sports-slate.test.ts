@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type FeedSport } from '../src/lib/sports/slate.ts';
+import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type Pick, type FeedSport } from '../src/lib/sports/slate.ts';
 import {entryLimits} from '../src/lib/sports/dfs.ts';
 import {scopeNflSportsSlate} from '../src/server/nflSportsSlate.ts';
 import {scopeSportsSlate} from '../src/server/sportsSlateSchedule.ts';
@@ -257,4 +257,20 @@ test('all three books ingest additional basketball, baseball and fighter props a
       assert.equal(slatePicks([event],sport,book,now).length,0);
     }
   }
+});
+
+test('FanDuel finds a full ticket when a preferred quote would block an event slot and merges player aliases', () => {
+  const base = slatePicks(fixture('NFL'), 'NFL', 'fanduel', now)[0];
+  const pick = (key: string, event: string, player: string, playerId: string, decimal: number): Pick =>
+    ({...base, key, event, player, playerId, decimal});
+  const picks = [
+    pick('preferred', 'a', 'Josh Allen', 'same', 1.2),
+    pick('one', 'a', 'Player One', 'one', 1.3),
+    pick('two', 'a', 'Player Two', 'two', 1.4),
+    pick('three', 'a', 'Player Three', 'three', 1.5),
+    pick('alternate', 'b', 'Joshua Allen', 'same', 2.4),
+  ];
+  const option = slateOptions(picks, 'NFL', 'fanduel', 4)[0];
+  assert.deepEqual(option.legs.map(leg => leg.key), ['one', 'two', 'three', 'alternate']);
+  assert.equal(slateOptions(picks, 'NFL', 'fanduel', 5)[0].legs.length, 0);
 });

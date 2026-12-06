@@ -12,7 +12,7 @@ import {sportWorkspaces,sportsDashboard} from '@/lib/sports/workspaces';
 const bookNames: Record<Book, string> = {fanduel:'FanDuel', prizepicks:'PrizePicks', underdog:'Underdog'};
 type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
 type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
-type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; options?: Option[]; error?: string;
+type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; quotaResetAt?: number | null; options?: Option[]; error?: string;
   quotaBudget?:{limit:number;remaining:number;resetAt:number;cooldownUntil:number|null}|null;
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
   archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean};
@@ -38,6 +38,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [mode,setMode]=useState<EntryMode>('standard');
   const [source,setSource]=useState<'propline'|PracticeSource>('propline');
   const [urlReady,setUrlReady]=useState(false);
+  const [nflWindow,setNflWindow]=useState<'week'|'sunday'>('week');
   const [count, setCount] = useState(6);
   const [loaded, setLoaded] = useState<{endpoint:string;feed:Feed}|null>(null);
   const [generation,setGeneration]=useState<{endpoint:string;message:string}|null>(null);
@@ -74,7 +75,8 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     if(url.href!==window.location.href)window.history.replaceState(window.history.state,'',url);
   },[urlReady,source,book,mode,count,selected]);
   const {min,max}=entryLimits(book,mode);
-  const endpoint = `/api/sports/odds?sport=${selected}&book=${book}&count=${count}&mode=${mode}`;
+  const slateWindow=selected==='NFL'?nflWindow:'week';
+  const endpoint = `/api/sports/odds?sport=${selected}&book=${book}&count=${count}&mode=${mode}&window=${slateWindow}`;
   const feed=loaded?.endpoint===endpoint?loaded.feed:null;
   const options=feed?.options??[];
   const canGenerate=options.some(option=>option.legs.length===count);
@@ -146,7 +148,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     try{
       const response=await fetch('/api/sports/paper',{method:'POST',credentials:'same-origin',redirect:'error',
         headers:{'Content-Type':'application/json','X-Parlay-Action':'1'},
-        body:JSON.stringify({action:'save',sport,book,mode,count,...choice})});
+        body:JSON.stringify({action:'save',sport,book,mode,count,window:slateWindow,...choice})});
       const result=await response.json();
       if(!response.ok)throw new Error(response.status===401?'Use Administrator sign-in, then try saving again.'
         :response.status===403?'Save was blocked. Reopen the workspace from the app’s main address and try again.'
@@ -187,6 +189,9 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <label>Book <select aria-label="Book" value={book} onChange={e => changeFormat(e.target.value as Book,'standard')}>
             {BOOKS.map(b => <option key={b} value={b}>{bookNames[b]}</option>)}
           </select></label>
+          {selected==='NFL'&&source==='propline'&&<label>Games <select value={nflWindow} onChange={e=>setNflWindow(e.target.value==='sunday'?'sunday':'week')}>
+            <option value="week">Current NFL week</option><option value="sunday">Sunday NFL slate</option>
+          </select></label>}
           <label>Picks <select aria-label="Picks" value={count} onChange={e => setCount(Number(e.target.value))}>
             {Array.from({length:max-min+1},(_,i)=>min+i).map(n => <option key={n}>{n}</option>)}
           </select></label>
@@ -211,6 +216,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           {feed?.keyConfigured===false&&<p>PropLine credentials are not configured on the server.</p>}
           {feed?.cacheOnly&&<p>Cache-only is enabled. Use Demo mode or Manual projections for practice.</p>}
           {feed?.quotaRemaining != null && <p>PropLine reported {feed.quotaRemaining} requests remaining when this snapshot was fetched.</p>}
+          {feed?.quotaResetAt&&<p>Provider reset reported at last fetch: {new Date(feed.quotaResetAt).toLocaleString()}.</p>}
           {feed?.quotaBudget&&<p>App refresh budget: {feed.quotaBudget.remaining} of {feed.quotaBudget.limit} requests left.
             Resets {new Date(feed.quotaBudget.resetAt).toLocaleString()}.
             {feed.quotaBudget.cooldownUntil&&` Provider cooldown until ${new Date(feed.quotaBudget.cooldownUntil).toLocaleString()}.`}</p>}

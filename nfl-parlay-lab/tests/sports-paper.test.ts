@@ -248,3 +248,29 @@ test('custom Higher and Lower paper picks are isolated by platform and settle in
     }
   }finally{db.close();}
 });
+
+test('Sunday paper saves honor Eastern kickoff dates and retry without debiting twice',()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const localNow=Date.parse('2026-12-06T15:00:00Z');
+    const {data}=fixture(db,'NFL');
+    data.forEach((event,index)=>{
+      event.commence_time=index<8?'2026-12-07T01:20:00Z':'2026-12-08T01:15:00Z';
+      event.bookmakers[0].markets[0].last_update=new Date(localNow-1000).toISOString();
+    });
+    db.prepare('UPDATE cache SET value=?,fetched_at=? WHERE key=?').run(JSON.stringify({data}),localNow,'sports-slate:v1:NFL');
+    db.prepare('UPDATE cache SET value=?,fetched_at=? WHERE key=?').run(
+      'season,week,gameday,home_team,away_team\n2026,13,2026-12-06,CHI,SEA\n2026,13,2026-12-07,CHI,SEA\n',
+      localNow,'provider:nflverse:game-schedule');
+    const sunday=slatePicks(data.slice(0,8),'NFL','fanduel',localNow);
+    assert.equal(sunday.length,8);
+    const option=slateOptions(sunday,'NFL','fanduel',8)[0];
+    const id=sportsPaperOptionId('NFL',option);
+    const save=()=>saveSportsWager(db,'NFL','Safer',8,id,localNow,'fanduel','standard',undefined,'sunday');
+    const saved=save();
+    assert.equal(saved.created,true);
+    assert.deepEqual(save(),{id:saved.id,created:false});
+    assert.equal(sportsPaperHistory(db,'NFL').availableCents,99000);
+  }finally{db.close();}
+});

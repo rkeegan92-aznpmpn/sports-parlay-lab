@@ -154,3 +154,29 @@ test('a PropLine burst limit with 983 upstream requests remaining does not block
     assert.equal(calls,2);
   }finally{db.close();}
 });
+
+test('quota opens exactly at 5 p.m. Phoenix for a recorded midnight UTC daily reset',async()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  const original=process.env.PARLAY_CACHE_ONLY;
+  const reset=Date.parse('2026-12-06T00:00:00Z');
+  let now=reset-60_000,calls=0;
+  const fetcher=meteredFetch(db,'propline','fixture-reset',async()=>{
+    calls++;
+    return new Response(null,{headers:calls===1?{'x-daily-remaining':'0','x-daily-reset':String(reset/1000)}:{}});
+  },()=>now);
+  const url='https://api.prop-line.com/v1/sports/football_nfl/odds';
+  try{
+    process.env.PARLAY_CACHE_ONLY='0';
+    assert.equal((await fetcher(url)).status,200);
+    now=reset-1000;
+    assert.equal((await fetcher(url)).headers.get('retry-after'),'1');
+    assert.equal(calls,1);
+    now=reset;
+    assert.equal((await fetcher(url)).status,200);
+    assert.equal(calls,2);
+  }finally{
+    if(original===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=original;
+    db.close();
+  }
+});

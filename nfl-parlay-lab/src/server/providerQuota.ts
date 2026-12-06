@@ -9,6 +9,10 @@ const providers={
   odds:{host:'api.the-odds-api.com',limit:20,env:'PARLAY_ODDS_DAILY_LIMIT',remaining:'x-requests-remaining'},
 } as const;
 type Provider=keyof typeof providers;
+export function dailyResetTime(header: string | null): number | null {
+  const timestamp = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? '');
+  return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 8.64e15 ? timestamp : null;
+}
 const scopeKey=(provider:Provider,key:string)=>provider+':'+createHash('sha256').update(key).digest('hex').slice(0,24);
 const providerLimit=(provider:Provider)=>{
   const {env,limit}=providers[provider];
@@ -52,11 +56,10 @@ export function meteredFetch(db:Database.Database,provider:Provider,key:string,f
     const exhausted=remaining!==null&&/^0(?:\.0+)?$/.test(remaining);
     if(response.status===429||exhausted){
       const retryAfter=response.headers.get('retry-after');
-      const reset=response.headers.get('x-daily-reset');
       const retryAt=retryAfter&&/^\d+$/.test(retryAfter)?now+1000*Number(retryAfter):Date.parse(retryAfter??'');
-      const resetAt=reset&&/^\d+$/.test(reset)?Number(reset)*1000:Date.parse(reset??'');
-      const until=Math.max(now+(exhausted&&!Number.isSafeInteger(resetAt)?3600_000:60_000),
-        Number.isSafeInteger(retryAt)?retryAt:0,exhausted&&Number.isSafeInteger(resetAt)?resetAt:0);
+      const resetAt=exhausted?dailyResetTime(response.headers.get('x-daily-reset')):null;
+      const deadlines=[retryAt,resetAt].filter((value):value is number=>value!==null&&Number.isSafeInteger(value)&&value>now);
+      const until=deadlines.length?Math.max(...deadlines):now+(exhausted?3600_000:60_000);
       db.prepare('INSERT INTO provider_cooldowns(provider,until_ms) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)').run(scope,until);
     }
     return response;

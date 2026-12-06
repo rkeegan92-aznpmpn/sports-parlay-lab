@@ -55,3 +55,10 @@ test('collector CLI resolves a relative DB_PATH in the application, not its laun
     assert.equal(result.status,0,result.stderr);assert.equal(existsSync(target),true);
   } finally {rmSync(folder,{recursive:true,force:true});}
 });
+
+test('Railway persistent DB must stay inside its mounted volume',()=>{
+  const railway={REQUIRE_PERSISTENT_DB:'1',RAILWAY_ENVIRONMENT_ID:'production-fixture'};
+  assert.throws(()=>databaseFile({...railway,DB_PATH:'/data/parlay.db'}),/Railway volume/);
+  assert.throws(()=>databaseFile({...railway,RAILWAY_VOLUME_MOUNT_PATH:'/data',DB_PATH:'/data-old/parlay.db'}),/Railway volume/);
+  assert.equal(databaseFile({...railway,RAILWAY_VOLUME_MOUNT_PATH:'/data',DB_PATH:'/data/parlay.db'}),'/data/parlay.db');
+});

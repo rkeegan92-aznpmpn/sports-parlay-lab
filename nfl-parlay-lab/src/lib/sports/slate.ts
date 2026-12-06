@@ -112,6 +112,46 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
   return [...picks.values()].filter(pick=>!conflicts.has(pick.key));
 }
 
+// Find a complete ticket when a player can fill slots in multiple events.
+function sportsbookLegs(ranked: Pick[], count: number, participant: (pick: Pick) => string) {
+  const groups = new Map<string, Pick[]>();
+  for (const pick of ranked) {
+    const key = participant(pick);
+    const choices = groups.get(key) ?? [];
+    choices.push(pick);
+    groups.set(key, choices);
+  }
+  const slots = new Map<string, {key: string; pick: Pick}[]>();
+  function place(key: string, seen: Set<string>): boolean {
+    for (const pick of groups.get(key)!) {
+      if (seen.has(pick.event)) continue;
+      const event = slots.get(pick.event) ?? [];
+      if (event.length < 3) {
+        event.push({key, pick});
+        slots.set(pick.event, event);
+        return true;
+      }
+    }
+    for (const pick of groups.get(key)!) {
+      if (seen.has(pick.event)) continue;
+      seen.add(pick.event);
+      const event = slots.get(pick.event)!;
+      const index = event.findIndex(previous => place(previous.key, seen));
+      if (index >= 0) {
+        event[index] = {key, pick};
+        return true;
+      }
+    }
+    return false;
+  }
+  let selected = 0;
+  for (const key of groups.keys()) {
+    if (place(key, new Set()) && ++selected === count) break;
+  }
+  const chosen = new Set([...slots.values()].flat().map(({pick}) => pick));
+  return ranked.filter(pick => chosen.has(pick));
+}
+
 export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count: number,mode:EntryMode='standard',research=false) {
   if (!acceptsEntryCount(book,mode,count)) throw new RangeError('Pick count is outside the entry limits.');
   const nbaResearch=research&&sport==='NBA'&&book==='underdog';
@@ -130,7 +170,17 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       return Number(b.side===preferred)-Number(a.side===preferred) || a.key.localeCompare(b.key);
   });
   const people=new Map([...available.values()].map(pick=>[pick.key,participants(pick,sport)]));
-  const identities=(pick:Pick)=>people.get(pick.key)??[];
+  const aliases = new Map<string, string>();
+  const canonical = (key: string): string => {
+    while (aliases.has(key)) key = aliases.get(key)!;
+    return key;
+  };
+  if (sport === 'NFL' && book === 'fanduel') for (const keys of people.values()) {
+    if (keys.length !== 2) continue;
+    const [first, second] = keys.map(canonical);
+    if (first !== second) aliases.set(second, first);
+  }
+  const identities=(pick:Pick)=>(people.get(pick.key)??[]).map(canonical);
   const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>identities(leg).some(person=>identities(pick).includes(person)))&&
     (!pick.player&&pick.market==='h2h'? !legs.some(leg=>leg.event===pick.event&&leg.market==='h2h'):true)&&
     (nbaResearch||legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3))&&
@@ -172,8 +222,12 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
   }
   const hasPair=paired.every(legs=>legs.length===count);
   return PAPER_STRATEGIES.map((label, index) => {
-    const legs:Pick[]=hasPair&&index<2?paired[index]:[];
-    if(!legs.length)for(const pick of rank([...available.values()],index)){
+    const pool = rank([...available.values()], index);
+    const legs: Pick[] = sport === 'NFL' && book === 'fanduel'
+      ? sportsbookLegs(pool, count, pick => identities(pick)[0] ?? pick.key)
+      : hasPair && index < 2 ? paired[index] : [];
+
+    if(!legs.length)for(const pick of pool){
       if(fits(legs,pick))legs.push(pick);
       if(legs.length===count)break;
     }

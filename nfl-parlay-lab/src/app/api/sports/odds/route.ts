@@ -1,4 +1,4 @@
-import {meteredFetch,providerBudget} from '@/server/providerQuota.ts';
+import {dailyResetTime,meteredFetch,providerBudget} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
@@ -13,7 +13,7 @@ import {prepareSportsSlateSchedule,readSportsSlateSchedule,scopeSportsSlate} fro
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-type Snapshot = { fetchedAt: string; data: unknown[]; quotaRemaining: string | null; missingMarkets?:string[] };
+type Snapshot = { fetchedAt: string; data: unknown[]; quotaRemaining: string | null; quotaResetAt?: number | null; missingMarkets?:string[] };
 const TTL_MS = 30 * 60 * 1000;
 const pending = new Map<string, Promise<Snapshot>>();
 class RefreshFailure extends Error {}
@@ -44,7 +44,7 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
     if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new RefreshFailure('PropLine returned an invalid snapshot.');
     const missing=new Set(response.headers.get('x-propline-missing-markets')?.split(',').map(value=>value.trim()));
     const quota=response.headers.get('x-daily-remaining');
-    const snapshot = { fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
+    const snapshot = { quotaResetAt:dailyResetTime(response.headers.get('x-daily-reset')), fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
       missingMarkets:markets.split(',').filter(market=>missing.has(market)) };
     getDb().prepare('INSERT INTO cache (key,value,fetched_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at')
       .run(cacheKey, JSON.stringify(snapshot), Date.parse(snapshot.fetchedAt));
@@ -62,9 +62,10 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
   const params = request.nextUrl.searchParams;
   const sport = params.get('sport')?.toUpperCase() as FeedSport;
   const book = (params.get('book') ?? 'fanduel') as Book;
+  const window=params.get('window')??'week';
   const count = Number(params.get('count') ?? '6');
   const mode=(params.get('mode')??'standard') as EntryMode;
-  if (!Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
+  if (!(window==='week'||window==='sunday'&&sport==='NFL') || !Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
     return NextResponse.json({ error: 'Choose a supported sport, book, entry format and pick count.' }, { status: 400 });
   }
   if(!refreshRequested&&sport!=='NFL'&&params.get('schedule')==='1'){
@@ -104,7 +105,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     if(picks.length)await prepareSportsSlateSchedule(getDb(),sport);
     const generationTime=Date.now();
     const currentPicks=picks.filter(pick=>Date.parse(pick.kickoff)>generationTime&&Date.parse(pick.observedAt)>=generationTime-TTL_MS);
-    const slate=scopeSportsSlate(currentPicks,sport,readSportsSlateSchedule(getDb(),sport,generationTime));
+    const schedule=readSportsSlateSchedule(getDb(),sport,generationTime);
+    const sundayAt=window==='sunday'?generationTime:undefined;
+    const slate=scopeSportsSlate(currentPicks,sport,schedule,sundayAt);
     const legacy=!snapshot&&sport==='NFL'&&book==='fanduel'&&key?archivedFullPropLine(getDb(),key):null;
     const archived=legacy?{
       fetchedAt:new Date(legacy.at).toISOString(),
@@ -118,11 +121,13 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       })),
     }:null;
     const otherBook=book==='prizepicks'?'underdog':'prizepicks';
+    const otherPicks=book==='fanduel'?[]:slatePicks(active?snapshot?.data:null,sport,otherBook,generationTime,resolvePlayer);
+    const comparison=window==='sunday'?scopeSportsSlate(otherPicks,sport,schedule,sundayAt).picks:otherPicks;
     const browse=book==='fanduel'?{}:{
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
       missingMarkets:snapshot?.missingMarkets??[],
       unsupportedMarkets:researchMarkets[sport],
-      projections:[...slate.picks.map(pick=>({pick,book})),...slatePicks(active?snapshot?.data:null,sport,otherBook,now,resolvePlayer).map(pick=>({pick,book:otherBook}))]
+      projections:[...slate.picks.map(pick=>({pick,book})),...comparison.map(pick=>({pick,book:otherBook}))]
         .map(({pick:{odds,decimal,...pick},book})=>({...pick,book})),
     };
     let options;
@@ -138,6 +143,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     return NextResponse.json({
       sport, book, source: 'PropLine', status, ...(error && {error}),
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
+      quotaResetAt:snapshot?.quotaResetAt??null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
       archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
       ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({

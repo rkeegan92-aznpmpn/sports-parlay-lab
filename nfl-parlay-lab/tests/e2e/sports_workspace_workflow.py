@@ -9,9 +9,10 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+from zoneinfo import ZoneInfo
 from playwright.sync_api import expect, sync_playwright
-from platform_support import (FIXTURE_PASSWORD, chromium_path, fixture_db,
-                              fixture_node_options, fixture_page, fixture_urlopen, stop_fixture_process)
+from platform_support import (FIXTURE_AUTH, FIXTURE_PASSWORD, chromium_path, fixture_db,
+                              fixture_node_options, fixture_urlopen, stop_fixture_process)
 
 app = Path(__file__).resolve().parents[2]
 folder = tempfile.mkdtemp(prefix='parlay-e2e-workspaces-')
@@ -59,15 +60,33 @@ def seed_snapshots():
     now = int(time.time() * 1000)
     observed = datetime.datetime.fromtimestamp((now - 60000) / 1000, datetime.timezone.utc).isoformat()
     with fixture_db(db_path) as db:
+        day = datetime.datetime.fromisoformat(kickoff).astimezone(ZoneInfo('America/New_York')).date()
+        db.execute('INSERT INTO cache VALUES (?,?,?)', (
+            'provider:nflverse:game-schedule',
+            f'season,week,gameday,home_team,away_team\n{day.year},13,{day},CHI,SEA\n', now,
+        ))
+        utc_date = datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc)
+        nba_season = utc_date.year - (utc_date.month < 6)
+        for parity, team_id in enumerate((2737, 2738)):
+            roster = [{'id': f'nba:{i+100}', 'name': f'simulatedplayer{i}'} for i in range(parity, 32, 2)]
+            db.execute('INSERT INTO cache VALUES (?,?,?)', (
+                f'nba-roster:v1:{nba_season}:{team_id}', json.dumps(roster), now,
+            ))
         for sport, (sport_key, market, stat) in markets.items():
             events = []
             for i in range(32):
                 player = f'SIMULATED Player {i}'
                 home = player if sport == 'MMA' else f'SIMULATED Home {i}'
+                away = f'SIMULATED Away {i}'
+                if sport == 'NFL':
+                    home, away = 'Chicago Bears', 'Seattle Seahawks'
+                if sport == 'NBA':
+                    home, away = ('Atlanta Hawks', 'Boston Celtics')[::1 if i % 2 == 0 else -1]
                 event = {'id': str(i + 100), 'sport_key': sport_key, 'commence_time': kickoff,
-                         'home_team': home, 'away_team': f'SIMULATED Away {i}'}
+                         'home_team': home, 'away_team': away}
                 result = {**event, 'status': 'final', 'stats': [
-                    {'stat_type': stat, 'player_name': player, 'stat_value': 4},
+                    {'stat_type': stat, 'player_name': player, 'stat_value': 4,
+                     **({'player_id': f'nba:{i+100}'} if sport == 'NBA' else {})},
                     *([{'stat_type': 'completed_rounds', 'stat_value': 3},
                        {'stat_type': 'went_distance', 'stat_value': 1}] if sport == 'MMA' else []),
                 ]}
@@ -79,6 +98,10 @@ def seed_snapshots():
                     outcome = {'name': 'Over', 'description': '' if rounds else player,
                                'point': 2.5, 'player_team': home, 'price': -110, 'payout_multiplier': 1,
                                'dfs_odds_type': 'standard'}
+                    if sport == 'NFL' and i % 2:
+                        outcome['player_team'] = away
+                    if sport == 'NBA':
+                        outcome['player_id'] = f'nba:{i+100}'
                     outcomes = [outcome]
                     if sport == 'NBA' and book != 'fanduel' and i == 31:
                         outcomes += [{**outcome, 'name': 'Under', 'point': 4.5}]
@@ -88,6 +111,11 @@ def seed_snapshots():
                         {'key': 'total_rounds' if rounds else market, 'last_update': observed, 'outcomes': outcomes},
                     ]})
                 events.append({**event, 'bookmakers': bookmakers})
+            if sport == 'MMA':
+                card = {'path': '/event/test', 'title': 'Simulated fight card',
+                        'start': int(datetime.datetime.fromisoformat(kickoff).timestamp() * 1000),
+                        'bouts': [f'simulatedaway{i}:simulatedplayer{i}' for i in range(32)]}
+                db.execute('INSERT INTO cache VALUES (?,?,?)', ('sports-schedule:ufc-cards:v1', json.dumps([card]), now))
             db.execute('INSERT INTO cache VALUES (?,?,?)',
                        (f'sports-slate:v1:{sport}', json.dumps({'fetchedAt': observed, 'data': events}), now))
 
@@ -138,7 +166,8 @@ try:
     seed_snapshots()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(), headless=True, args=['--no-sandbox'])
-        page = fixture_page(browser, viewport={'width': 412, 'height': 915})
+        page = browser.new_page(viewport={'width': 412, 'height': 915},
+                                extra_http_headers={'Authorization': FIXTURE_AUTH})
         page.goto(base + '/sports')
         verify_footer(page, 'Sports dashboard')
         wallet = 1000
@@ -150,7 +179,13 @@ try:
                 page.get_by_label('Picks', exact=True).select_option(str(count))
                 if book == 'Underdog':
                     page.get_by_label('Entry format', exact=True).select_option('flex')
-                page.get_by_role('button', name='Generate Ticket', exact=True).click()
+                generate = page.get_by_role('button', name='Generate Ticket', exact=True)
+                try:
+                    expect(generate).to_be_enabled()
+                except AssertionError as error:
+                    reason = page.locator('#generate-ticket-reason').text_content(timeout=1000)
+                    raise AssertionError(f'{sport} {book}: {reason}') from error
+                generate.click()
                 expect(page.get_by_text(f'Generated 4 {count}-pick tickets from cached odds.', exact=True)).to_be_visible()
                 option = page.get_by_role('article', name=card, exact=True)
                 expect(option.get_by_role('listitem')).to_have_count(count)

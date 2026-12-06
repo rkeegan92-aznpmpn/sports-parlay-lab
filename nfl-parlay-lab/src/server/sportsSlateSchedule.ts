@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import {inSundayWindow,nextSundayDate} from '../lib/sundayWindow.ts';
 import type {FeedSport,Pick} from '../lib/sports/slate.ts';
 import {loadNflSportsSchedule,readNflSportsSchedule,scopeNflSportsSlate} from './nflSportsSlate.ts';
 import {loadUfcSportsCards,readUfcSportsCards,verifyUfcCard,type UfcCard} from './ufcSportsCards.ts';
@@ -17,10 +18,13 @@ export function readSportsSlateSchedule(db:Database.Database,sport:FeedSport,now
   return {};
 }
 
-export function scopeSportsSlate(picks:Pick[],sport:FeedSport,schedule:Schedule){
+export function scopeSportsSlate(picks:Pick[],sport:FeedSport,schedule:Schedule,sundayAt?:number){
   if(!picks.length)return {picks,label:null,reason:null};
   if(sport==='NFL'){
-    const slate=scopeNflSportsSlate(picks,schedule.nfl??[]);
+    const eligible=sundayAt===undefined?picks:picks.filter(pick=>inSundayWindow(pick.kickoff,sundayAt));
+    const slate=scopeNflSportsSlate(eligible,schedule.nfl??[]);
+    if(sundayAt!==undefined&&slate.label)return {...slate,label:`${slate.label} · Sunday ${nextSundayDate(sundayAt)} (ET)`,reason:null};
+    if(sundayAt!==undefined&&!eligible.length)return {...slate,reason:'No current picks are available for the Sunday NFL slate.'};
     return {...slate,reason:slate.label?null:'No eligible games could be matched to a verified NFL week.'};
   }
   if(sport==='MMA'){
