@@ -32,14 +32,16 @@ export async function pick6Batch(db:Db,keys:ProviderKeys,target:BatchTarget,test
   const funds=(db.prepare('SELECT COALESCE(SUM(amount_cents),0) n FROM paper_ledger').get() as {n:number}).n;
   if(funds<1000)throw new Pick6BatchError('Insufficient available virtual funds for a $10 ticket. No PropLine request made; existing tickets and ledger are unchanged.');
  }
+ const cacheOnly=process.env.PARLAY_CACHE_ONLY==='1';
+ const sources=cacheOnly?keys:{fanduelapi:'','odds-api':'',propline:keys.propline??''};
  let cached=false;try{const snapshot=cachedPropLine(db,keys.propline??'','FULL','ALL',clock());cached=snapshot.at<=clock()&&clock()-snapshot.at<300000;}catch{/* Adapter enforces credentials, active cooldowns and explicit recovery. */}
- progress({stage:cached?'cache':'refresh',message:cached?'Reusing the shared five-minute PropLine cache; no odds request needed.':'Refreshing only PropLine once if permitted; other paid providers will not be contacted.'});
+ progress({stage:cached||cacheOnly?'cache':'refresh',message:cacheOnly?'Analyzing saved provider snapshots in cache-only mode.':cached?'Reusing the shared five-minute PropLine cache; no odds request needed.':'Refreshing only PropLine once if permitted; other paid providers will not be contacted.'});
  let providerRequests=0;
  const counted:typeof fetch=async(input,init)=>{if(new URL(String(input)).origin!=='https://api.prop-line.com')throw new Pick6BatchError('Unexpected odds provider blocked.');providerRequests++;return request(input,init);};
- await refreshPropLine(db,keys.propline??'','FULL','ALL',f,counted,clock());
+ if(!cacheOnly)await refreshPropLine(db,keys.propline??'','FULL','ALL',f,counted,clock());
  progress({stage:'generate',message:'Generating Safer, Balanced, Aggressive and Long Shot with verified prices, player checks and the existing Pick 6 optimizer…'});
  // Both buttons analyze the same PropLine cache. Other workspaces retain multi-provider analysis.
- const analysis=await multiResearch(db,{fanduelapi:'','odds-api':'',propline:keys.propline??''},'FULL','ALL',f,clock(),testMode,new Set(slate.gameIds));
+ const analysis=await multiResearch(db,sources,'FULL','ALL',f,clock(),testMode,new Set(slate.gameIds));
  const options=analysis.options as ResearchSlot<Ticket>[],records:BatchRecord[]=[],notes:string[]=[];
  progress({stage:'save',message:target==='paper'?'Capturing eligible virtual tickets atomically, with duplicate-wager checks…':'Saving eligible research tickets and pending grades, with duplicate-save checks…'});
  if(target==='paper'){
@@ -63,5 +65,5 @@ export async function pick6Batch(db:Db,keys:ProviderKeys,target:BatchTarget,test
  for(const strategy of missing){const slot=options.find(o=>o.label===strategy);notes.push(`${strategy}: ${slot?.missing.join(' ')||'No ticket was stored; inspect eligibility or virtual funds.'}`);}
  const created=records.filter(r=>r.created).length,summary=`${records.length} of 4 strategies ${target==='paper'?'captured':'saved'}: ${created} new, ${records.length-created} already recorded. ${providerRequests} PropLine request(s); no other odds provider refreshed.`;
  progress({stage:'complete',message:summary});
- return {target,analysis:{...analysis,providerStatus:multiProviderStatus(db,keys,clock()),sources:analysis.sources.map(source=>source.provider==='propline'?source:{...source,status:'not-used',note:'Not used by one-touch: only PropLine is analyzed/refreshed. Existing independent cache tools remain available.'}),options},records,missing,notes:[...new Set(notes)],providerRequests,created,summary};
+ return {target,analysis:{...analysis,providerStatus:multiProviderStatus(db,keys,clock()),sources:cacheOnly?analysis.sources:analysis.sources.map(source=>source.provider==='propline'?source:{...source,status:'not-used',note:'Not used by one-touch: only PropLine is analyzed/refreshed. Existing independent cache tools remain available.'}),options},records,missing,notes:[...new Set(notes)],providerRequests,created,summary};
 }

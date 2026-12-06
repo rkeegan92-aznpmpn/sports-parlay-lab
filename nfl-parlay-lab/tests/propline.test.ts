@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {SCHEMA} from '../src/server/db.ts';
-import {parsePropLineEvent,refreshPropLine,cachedPropLine,propLineStatus,PropLineError} from '../src/server/propline.ts';
+import {parsePropLineEvent,refreshPropLine,cachedPropLine,propLineStatus,propLineCredentialId,PropLineError} from '../src/server/propline.ts';
 import {multiResearch,refreshOddsSnapshot} from '../src/server/multiProvider.ts';
 import {validateLegs} from '../src/lib/optimizer.ts';
 import {saveTicket,listSavedTickets} from '../src/server/savedTickets.ts';
@@ -115,4 +115,55 @@ test('live verification is opt-in, selected-game bounded and dry-run never creat
   const result=spawnSync(process.execPath,['--experimental-strip-types','scripts/verify-propline.ts',...args],{cwd,encoding:'utf8',env:{...process.env,PROPLINE_API_KEY:KEY,DB_PATH:file}});
   const output=JSON.parse(result.stdout);assert.equal(output.providerRequests,0);assert.ok(!result.stdout.includes(KEY));assert.equal(existsSync(file),false);assert.equal(result.status,args.length?2:0);
  }
+});
+
+test('local midnight quota block retains historical upstream usage and does not create an upstream failure or pause',async()=>{
+ const db=new Database(':memory:');db.exec(SCHEMA);const calls:string[]=[];
+ const before=process.env.PARLAY_PROPLINE_DAILY_LIMIT;
+ try{
+  process.env.PARLAY_PROPLINE_DAILY_LIMIT='1';
+  const snapshot=await refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),NOW);
+  const at=NOW+300001,usage=propLineStatus(db,KEY,at).usage;
+  await assert.rejects(refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),at),{code:'app-daily-limit'});
+  assert.equal(calls.length,1);
+  const status=propLineStatus(db,KEY,at);
+  assert.equal(status.appBudget?.remaining,0);
+  assert.equal(status.paused,false);
+  assert.deepEqual(status.usage,usage);
+  assert.deepEqual(status.failures,[]);
+  assert.deepEqual(cachedPropLine(db,KEY,'FULL','ALL',at),JSON.parse(JSON.stringify(snapshot)));
+ }finally{
+  if(before===undefined)delete process.env.PARLAY_PROPLINE_DAILY_LIMIT;else process.env.PARLAY_PROPLINE_DAILY_LIMIT=before;
+  db.close();
+ }
+});
+
+test('an upstream burst response with unknown quota does not inherit the daily reset header',async()=>{
+ const db=new Database(':memory:');db.exec(SCHEMA);
+ try{
+  await assert.rejects(refreshPropLine(db,KEY,'FULL','ALL',free,async()=>Response.json(
+   {detail:{error:'burst_limit_exceeded',retry_after_seconds:12}},
+   {status:429,headers:{'Retry-After':'5','X-Daily-Reset':String((NOW+20*3600000)/1000)}},
+  ),NOW),{code:'burst_limit_exceeded',retryAt:NOW+12000});
+  const status=propLineStatus(db,KEY,NOW);
+  assert.equal(status.appBudget?.cooldownUntil,NOW+12000);
+  assert.equal(status.lastRateLimit?.retryAt,NOW+12000);
+  assert.equal(status.usage?.remaining,null);
+ }finally{db.close();}
+});
+
+test('a credential-bound Sports Board snapshot can supply FULL research but never Q1 or a different key',async()=>{
+ const db=new Database(':memory:');db.exec(SCHEMA);
+ try{
+  const {events}=await refreshPropLine(db,KEY,'FULL','ALL',free,api([]),NOW);
+  const response=await api([])('https://api.prop-line.com/v1/sports/football_nfl/odds?bookmakers=fanduel',
+   {headers:{'X-API-Key':KEY},redirect:'error'});
+  db.prepare("DELETE FROM cache WHERE key LIKE 'propline:v1:snapshot:%'").run();
+  db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?)').run('sports-slate:v1:NFL',
+   JSON.stringify({data:await response.json(),fetchedAt:new Date(NOW).toISOString(),credentialId:propLineCredentialId(KEY)}),NOW);
+  assert.deepEqual(cachedPropLine(db,KEY,'FULL','ALL',NOW).events,events);
+  assert.throws(()=>cachedPropLine(db,KEY,'Q1','ALL',NOW),/No PropLine cached/);
+  assert.throws(()=>cachedPropLine(db,'other-key','FULL','ALL',NOW),/No PropLine cached/);
+  assert.throws(()=>cachedPropLine(db,KEY,'FULL','ALL',NOW+1800000),/No PropLine cached/);
+ }finally{db.close();}
 });

@@ -44,6 +44,22 @@ test('expired cache refreshes once; stale response never saves tickets or trigge
 test('partial paper funding captures only affordable strategies and preserves honest missing reasons',async()=>{
  const db=setup(),calls:string[]=[];try{db.prepare('INSERT INTO paper_ledger(event_key,created_at,kind,amount_cents,note) VALUES(?,?,?,?,?)').run('fixture:reserve',NOW,'stake',-97500,'Isolated virtual accounting fixture');const batch=await pick6Batch(db,keys,'paper',false,free,api(calls),NOW);assert.equal(batch.created,2);assert.equal(batch.missing.length,2);assert.match(batch.notes.join(' '),/Insufficient/);assert.equal(paperDashboard(db).availableCents,500);assert.equal(paperDashboard(db).outstandingCents,2000);await assert.rejects(pick6Batch(db,keys,'paper',false,free,api(calls),NOW+6*60000),/Insufficient available/);assert.equal(calls.length,1);}finally{db.close();}
 });
+test('cache-only one-touch uses valid cached prices after the refresh reuse window without calling an odds provider',async()=>{
+ const db=setup(),calls:string[]=[];
+ const previous=process.env.PARLAY_CACHE_ONLY;
+ try{
+  await refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),NOW);
+  process.env.PARLAY_CACHE_ONLY='1';
+  const batch=await pick6Batch(db,keys,'live',false,free,api(calls),NOW+6*60_000);
+  assert.equal(batch.created,4);
+  assert.equal(batch.providerRequests,0);
+  assert.equal(calls.length,1);
+ }finally{
+  if(previous===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=previous;
+  db.close();
+ }
+});
+
 test('live TEST MODE stays labeled; automatic final grading preserves immutable records in both histories',async()=>{
  const db=setup(),calls:string[]=[];try{
   const live=await pick6Batch(db,keys,'live',true,free,api(calls),NOW);assert.equal(live.created,4);assert.ok(db.prepare('SELECT purpose FROM saved_tickets').all().every((r:any)=>r.purpose==='test-research'));

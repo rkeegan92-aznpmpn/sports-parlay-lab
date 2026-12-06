@@ -13,12 +13,40 @@ export function dailyResetTime(header: string | null): number | null {
   const timestamp = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? '');
   return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 8.64e15 ? timestamp : null;
 }
+export function retryAfterTime(header: string | null, now: number): number | null {
+  const at = header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header ?? '');
+  return Number.isSafeInteger(at) && at >= now && at <= 8.64e15 ? at : null;
+}
+
+export function propLineRateLimit(headers: Headers, now: number, detail?: unknown) {
+  const info = detail && typeof detail === 'object' ? detail as Record<string, unknown> : {};
+  const code = info.error === 'daily_limit_exceeded' || info.error === 'burst_limit_exceeded' ? info.error : null;
+  const remaining = headers.get('x-daily-remaining');
+  const exhausted = code === 'daily_limit_exceeded' || remaining !== null && /^0(?:\.0+)?$/.test(remaining);
+  const retryAfter = retryAfterTime(headers.get('retry-after'), now);
+  const bodySeconds = info.retry_after_seconds;
+  const bodyRetryAt = typeof bodySeconds === 'number' && Number.isSafeInteger(bodySeconds) && bodySeconds >= 0
+    ? retryAfterTime(String(bodySeconds), now) : null;
+  const resetAt = dailyResetTime(headers.get('x-daily-reset'));
+  const deadlines = [retryAfter, bodyRetryAt, exhausted ? resetAt : null]
+    .filter((at): at is number => at !== null && at >= now);
+  const fallback = exhausted ? Math.floor(now / day) * day + day : now + 60_000;
+  return {code, exhausted, retryAfter, bodyRetryAt, resetAt,
+    retryAt: deadlines.length ? Math.max(now + 1000, ...deadlines) : fallback};
+}
 const scopeKey=(provider:Provider,key:string)=>provider+':'+createHash('sha256').update(key).digest('hex').slice(0,24);
 const providerLimit=(provider:Provider)=>{
   const {env,limit}=providers[provider];
   const raw=process.env[env];
   return raw===undefined?limit:/^\d{1,5}$/.test(raw)?Number(raw):0;
 };
+
+export function lastPropLineRateLimit(db:Database.Database,key:string){
+  const row=db.prepare('SELECT value FROM cache WHERE key=?')
+    .get(`provider-rate:${scopeKey('propline',key)}`) as {value:string}|undefined;
+  try{return row?JSON.parse(row.value) as ReturnType<typeof propLineRateLimit>&{observedAt:number;httpStatus:number}:null;}
+  catch{return null;}
+}
 
 export function providerBudget(db:Database.Database,provider:Provider,key:string,now=Date.now()){
   const scope=scopeKey(provider,key);
@@ -55,12 +83,17 @@ export function meteredFetch(db:Database.Database,provider:Provider,key:string,f
     const remaining=response.headers.get(config.remaining);
     const exhausted=remaining!==null&&/^0(?:\.0+)?$/.test(remaining);
     if(response.status===429||exhausted){
-      const retryAfter=response.headers.get('retry-after');
-      const retryAt=retryAfter&&/^\d+$/.test(retryAfter)?now+1000*Number(retryAfter):Date.parse(retryAfter??'');
+      const retryAt=retryAfterTime(response.headers.get('retry-after'),now);
       const resetAt=exhausted?dailyResetTime(response.headers.get('x-daily-reset')):null;
       const deadlines=[retryAt,resetAt].filter((value):value is number=>value!==null&&Number.isSafeInteger(value)&&value>now);
-      const until=deadlines.length?Math.max(...deadlines):now+(exhausted?3600_000:60_000);
-      db.prepare('INSERT INTO provider_cooldowns(provider,until_ms) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)').run(scope,until);
+      const rate=provider==='propline'?propLineRateLimit(response.headers,now,
+        response.status===429?(await response.clone().json().catch(()=>null))?.detail:undefined):null;
+      const until=rate?.retryAt??(deadlines.length?Math.max(now+1000,...deadlines):now+(exhausted?3600_000:60_000));
+      db.transaction(()=>{
+        db.prepare('INSERT INTO provider_cooldowns(provider,until_ms) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)').run(scope,until);
+        if(rate)db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)')
+          .run(`provider-rate:${scope}`,JSON.stringify({...rate,observedAt:now,httpStatus:response.status}),now);
+      }).immediate();
     }
     return response;
   };

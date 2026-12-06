@@ -1,9 +1,10 @@
-import {meteredFetch} from './providerQuota.ts';
+import {dailyResetTime,lastPropLineRateLimit,meteredFetch,propLineRateLimit,providerBudget,retryAfterTime} from './providerQuota.ts';
 // Independent server-only adapter. Official contract: https://api.prop-line.com/openapi.json
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
 import {freeSchedule} from './freeResearch.ts';
 import {matchNflEvents,eventIdentifier,nflTeam} from './nflEventMatching.ts';
+import {slateCacheKey} from '../lib/sports/slate.ts';
 import {providerTimestamp} from './providerTimestamp.ts';
 import {SUPPORTED_MARKETS,OddsApiError,type ApiEvent,type PropRow,type FirstQuarterPropRow} from '../lib/providers/oddsApi.ts';
 import type {Period} from '../lib/normalizedOdds.ts';
@@ -25,8 +26,14 @@ const failureKey=(key:string,p:Period)=>`propline:failure:${id(key)}:${p}`;
 const codes=['missing_api_key','invalid_api_key','upgrade_required','burst_limit_exceeded','daily_limit_exceeded','unknown_sport','event_not_found'];
 export type Usage={limit:number|null;used:number|null;remaining:number|null;resetAt:number|null;observedAt:number};
 const int=(v:string|null)=>v!==null&&/^\d+$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):null;
-function usage(headers:Headers,now:number):Usage{const reset=int(headers.get('x-daily-reset'));return {limit:int(headers.get('x-daily-limit')),used:int(headers.get('x-daily-used')),remaining:int(headers.get('x-daily-remaining')),resetAt:reset!==null&&reset*1000<=8640000000000000?reset*1000:null,observedAt:now};}
-export class PropLineError extends OddsApiError{retryAt:number|null;constructor(message:string,status:number,code:string|undefined=undefined,retryAt:number|null=null){super(message,status);this.code=code;this.retryAt=retryAt;}}
+function usage(headers:Headers,now:number):Usage{return {limit:int(headers.get('x-daily-limit')),used:int(headers.get('x-daily-used')),remaining:int(headers.get('x-daily-remaining')),resetAt:dailyResetTime(headers.get('x-daily-reset')),observedAt:now};}
+type RateEvidence = ReturnType<typeof propLineRateLimit>;
+export class PropLineError extends OddsApiError{
+ retryAt:number|null;
+ localBlock?:string;
+ rateEvidence?:RateEvidence;
+ constructor(message:string,status:number,code:string|undefined=undefined,retryAt:number|null=null){super(message,status);this.code=code;this.retryAt=retryAt;}
+}
 const open=(r:Record<string,unknown>)=>r.redacted!==true&&r.live!==true&&r.suspended!==true&&r.suspended_at==null&&r.active!==false&&[r.status,r.market_status].every(v=>v==null||typeof v==='string'&&['open','active'].includes(v.toLowerCase()));
 export function parsePropLineEvent(input:unknown,period:Period,now=Date.now()){
  const event=obj(input),rows:PropLineRow[]=[],coverage=new Set<string>(),rejections:string[]=[];
@@ -69,8 +76,9 @@ export function parsePropLineEvent(input:unknown,period:Period,now=Date.now()){
  return {diagnostics,rows:unique,coverage:[...coverage].sort(),rejections:[...new Set(rejections)]};
 }
 export function propLineStatus(db:Db,key:string,now=Date.now()){
- const pause=key?read<{until:number;status:number;code?:string}>(db,pauseKey(key)):null,failures=key?(['FULL','Q1'] as const).flatMap(period=>{const v=read<{at:number;status:number;code?:string}>(db,failureKey(key,period));return v?[{period,...v}]:[];}):[];
- return {id:'propline',configured:!!key,paused:!!pause&&pause.until>now,retryAt:pause?.until??null,httpStatus:pause?.status??failures.sort((a,b)=>b.at-a.at)[0]?.status??null,code:pause?.code??failures[0]?.code??null,failures,usage:key?read<Usage>(db,`propline:usage:${id(key)}`):null,automaticRetry:false,maxRequestsPerRefresh:2,cacheTtlSeconds:300,message:'PropLine independent snapshot, FanDuel bookmaker only. FULL vs period=q1 is explicit; free-key/account coverage unverified. Refresh only on request; no paid analytics or SGP calls.'};
+ const budget=key?providerBudget(db,'propline',key,now):null;
+ const pause=key?read<{until:number;status:number;code?:string}>(db,pauseKey(key)):null,failures=key?(['FULL','Q1'] as const).flatMap(period=>{const v=read<{at:number;status:number;code?:string;rateEvidence?:RateEvidence}>(db,failureKey(key,period));return v?[{period,...v}]:[];}):[];
+ return {id:'propline',configured:!!key,paused:!!pause&&pause.until>now||!!budget?.cooldownUntil,retryAt:Math.max(pause?.until??0,budget?.cooldownUntil??0)||null,appBudget:budget,lastRateLimit:key?lastPropLineRateLimit(db,key):null,httpStatus:pause?.status??failures.sort((a,b)=>b.at-a.at)[0]?.status??null,code:pause?.code??failures[0]?.code??null,failures,usage:key?read<Usage>(db,`propline:usage:${id(key)}`):null,automaticRetry:false,maxRequestsPerRefresh:2,cacheTtlSeconds:300,message:'PropLine independent snapshot, FanDuel bookmaker only. FULL vs period=q1 is explicit; free-key/account coverage unverified. Refresh only on request; no paid analytics or SGP calls.'};
 }
 export function propLineEvidence(db:Db,key:string,p:Period,game:string,now=Date.now()){
  const snapshot=key?(read<PropLineSnapshot>(db,cacheKey(key,p,game))??(game!=='ALL'?read<PropLineSnapshot>(db,cacheKey(key,p,'ALL')):null)):null;
@@ -80,12 +88,40 @@ export function propLineEvidence(db:Db,key:string,p:Period,game:string,now=Date.
 }
 export function cachedPropLine(db:Db,key:string,p:Period,game:string,now=Date.now()){
  if(!key)throw new PropLineError('PROPLINE_API_KEY is not configured in the server environment.',401);
- const snapshot=read<PropLineSnapshot>(db,cacheKey(key,p,game))??(game!=='ALL'?read<PropLineSnapshot>(db,cacheKey(key,p,'ALL')):null);
+ const scoped=read<PropLineSnapshot>(db,cacheKey(key,p,game));
+ const bulk=game!=='ALL'?read<PropLineSnapshot>(db,cacheKey(key,p,'ALL')):null;
+ const bulkCoversGame=bulk?.diagnostics?.eventMatching.some(match=>match.matchedGameId===game&&
+  match.providerEventId&&bulk.rows[match.providerEventId]?.length);
+ const candidates=[scoped,!scoped||bulkCoversGame?bulk:null]
+  .filter((snapshot):snapshot is PropLineSnapshot=>!!snapshot&&snapshot.period===p&&Number.isFinite(snapshot.at)&&snapshot.at<=now);
+ const snapshot=candidates.sort((a,b)=>b.at-a.at)[0]??(p==='FULL'?fullBoardSnapshot(db,key,now):null);
  if(!snapshot)throw new PropLineError('No PropLine cached snapshot for this mode/selection. Refresh explicitly; no request made.',409);
  const failure=read<{at:number}>(db,failureKey(key,p)),pause=read<{until:number}>(db,pauseKey(key));
  if(failure&&failure.at>=snapshot.at||pause&&pause.until>now)throw new PropLineError('PropLine failure/pause makes its cached prices unverified; other providers remain independent.',409);
  return snapshot;
 }
+// The Sports Board already stores a raw FULL board. Reuse only a board
+// attributed to this credential and re-run the strict research parser.
+function fullBoardSnapshot(db:Db,key:string,now:number):PropLineSnapshot|null {
+ const board=read<{data:unknown;fetchedAt:string;credentialId?:string}>(db,slateCacheKey('NFL','fanduel'));
+ const at=Date.parse(board?.fetchedAt??'');
+ if(!board||board.credentialId!==id(key)||!(at<=now&&now-at<1800000)||!Array.isArray(board.data))return null;
+ const snapshot:PropLineSnapshot={at,events:[],rows:{},coverage:{},selectedGame:'ALL',period:'FULL',rejections:[]};
+ const seen=new Set<string>();
+ for(const body of board.data){
+  const event=obj(body),eventId=eventIdentifier(event.id),kickoff=providerTimestamp(event.commence_time);
+  if(!eventId||!kickoff||typeof event.home_team!=='string'||typeof event.away_team!=='string')continue;
+  if(seen.has(eventId)){delete snapshot.rows[eventId];delete snapshot.coverage[eventId];continue;}
+  seen.add(eventId);
+  const parsed=parsePropLineEvent(body,'FULL',now);
+  if(!parsed.rows.length)continue;
+  snapshot.events.push({id:eventId,home_team:event.home_team,away_team:event.away_team,commence_time:kickoff});
+  snapshot.rows[eventId]=parsed.rows;snapshot.coverage[eventId]=parsed.coverage;
+ }
+ snapshot.events=snapshot.events.filter(event=>Object.hasOwn(snapshot.rows,event.id));
+ return snapshot.events.length?snapshot:null;
+}
+export const propLineCredentialId=id;
 export function archivedFullPropLine(db:Db,key:string){
  const snapshot=key?read<PropLineSnapshot>(db,cacheKey(key,'FULL','ALL')):null;
  return snapshot?.period==='FULL'&&Number.isFinite(snapshot.at)&&Array.isArray(snapshot.events)&&snapshot.rows?snapshot:null;
@@ -108,13 +144,21 @@ export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free
   if(++calls>2)throw new PropLineError('PropLine two-request safety budget reached; no retry.',503);
   const url=new URL(PROPLINE_BASE+path);url.search=new URLSearchParams(params).toString();attempted=true;let r:Response;
   try{r=await meteredFetch(db,'propline',key,request,()=>now)(url.toString(),{headers:{'X-API-Key':key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new PropLineError('PropLine request failed or timed out. No replacement prices created.',503);}
-  const quota=usage(r.headers,now);put(db,`propline:usage:${id(key)}`,quota,now);
+  const local=r.headers.get('x-parlay-quota-block');
+  if(local&&['disabled','daily-limit','cooldown'].includes(local)){
+   const retryAt=local==='disabled'?null:retryAfterTime(r.headers.get('retry-after'),now);
+   const error=new PropLineError(local==='disabled'?'PropLine refresh is disabled by app settings.':local==='daily-limit'?'The application’s daily PropLine request budget is exhausted.':'PropLine requests are held by the recorded upstream cooldown.',local==='disabled'?503:429,`app-${local}`,retryAt);
+   error.localBlock=local;throw error;
+  }
+  const quota=usage(r.headers,now);
+  if(r.ok||[quota.limit,quota.used,quota.remaining,quota.resetAt].some(value=>value!==null))put(db,`propline:usage:${id(key)}`,quota,now);
   if(!r.ok){const body=obj(await r.json().catch(()=>null)),detail=obj(body.detail),code=codes.includes(String(detail.error))?String(detail.error):undefined;
-   const raw=r.headers.get('retry-after'),headerSeconds=int(raw),bodySeconds=typeof detail.retry_after_seconds==='number'&&Number.isSafeInteger(detail.retry_after_seconds)&&detail.retry_after_seconds>=0?detail.retry_after_seconds:null;
-   const httpDate=raw&&/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)&&Number.isFinite(Date.parse(raw))?Date.parse(raw):NaN;
-   const deadlines=[headerSeconds===null?NaN:now+headerSeconds*1000,bodySeconds===null?NaN:now+bodySeconds*1000,httpDate,...(code==='daily_limit_exceeded'?[quota.resetAt??NaN]:[])].filter(t=>Number.isFinite(t)&&t<=8640000000000000);
-   const retryAt=[401,403,429,503].includes(r.status)?Math.max(now+(r.status===401||r.status===403?60000:1000),...(deadlines.length?deadlines:[now+(code==='daily_limit_exceeded'?86400000:60000)])):null;
-   throw new PropLineError(r.status===401?'PropLine authentication rejected. Check the server-only key privately and restart.':r.status===403?'PropLine endpoint/plan access denied; no upgrade or payment performed.':r.status===429?code==='daily_limit_exceeded'?'PropLine daily quota exhausted. Wait for its UTC reset.':'PropLine burst/rate limit reached; honor retry time.':r.status===404?'PropLine event/sport missing or merged. No automatic retry with guessed IDs.':`PropLine HTTP ${r.status}; no substitute prices.`,r.status,code,retryAt);
+   const raw=r.headers.get('retry-after'),bodySeconds=int(String(detail.retry_after_seconds??''));
+   const deadlines=[retryAfterTime(raw,now),bodySeconds===null?null:retryAfterTime(String(bodySeconds),now)].filter((t):t is number=>t!==null);
+   const rate=r.status===429?propLineRateLimit(r.headers,now,detail):undefined;
+   const retryAt=rate?.retryAt??([401,403,503].includes(r.status)?Math.max(now+(r.status===503&&deadlines.length?1000:60000),...deadlines):null);
+   const error=new PropLineError(r.status===401?'PropLine authentication rejected. Check the server-only key privately and restart.':r.status===403?'PropLine endpoint/plan access denied; no upgrade or payment performed.':r.status===429?rate?.exhausted?'PropLine daily quota exhausted.':'PropLine returned HTTP 429; account quota is unknown unless reported in headers.':r.status===404?'PropLine event/sport missing or merged. No automatic retry with guessed IDs.':`PropLine HTTP ${r.status}; no substitute prices.`,r.status,code,retryAt);
+   error.rateEvidence=rate;throw error;
   }
   const body=await r.json().catch(()=>{throw new PropLineError('PropLine returned invalid JSON.',503);});if(JSON.stringify(body).includes(key))throw new PropLineError('Unsafe PropLine response withheld.',503);return body as unknown;
  };
@@ -142,5 +186,5 @@ export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free
   snapshot.events=snapshot.events.filter(e=>!bad.has(e.id));for(const e of diagnostics.eventMatching)if(e.providerEventId&&bad.has(e.providerEventId)){e.matchedGameId=null;e.reason='Conflicting duplicate provider event withheld.';}for(const n of bad){delete snapshot.rows[n];delete snapshot.coverage[n];}snapshot.rejections=[...new Set(snapshot.rejections)];
   if(JSON.stringify(snapshot).includes(key))throw new PropLineError('Unsafe PropLine snapshot withheld.',503);
   db.transaction(()=>{put(db,name,snapshot,now);db.prepare('DELETE FROM cache WHERE key=?').run(failureKey(key,p));const currentPause=read<{until:number}>(db,pauseKey(key));if(currentPause&&currentPause.until<=now)db.prepare('DELETE FROM cache WHERE key=?').run(pauseKey(key));})();return snapshot;
- }catch(e){const error=e instanceof PropLineError?e:new PropLineError('PropLine verification failed; no substitute prices.',503);if(attempted)put(db,failureKey(key,p),{at:now,status:error.status,code:error.code??null},now);if(error.retryAt)put(db,pauseKey(key),{until:error.retryAt,status:error.status,code:error.code??null},now);throw error;}})();pending.set(name,work);try{return await work;}finally{pending.delete(name);}
+ }catch(e){const error=e instanceof PropLineError?e:new PropLineError('PropLine verification failed; no substitute prices.',503);if(!error.localBlock){if(attempted)put(db,failureKey(key,p),{at:now,status:error.status,code:error.code??null,rateEvidence:error.rateEvidence},now);if(error.retryAt){const existing=read<{until:number}>(db,pauseKey(key));if(!existing||existing.until<=error.retryAt)put(db,pauseKey(key),{until:error.retryAt,status:error.status,code:error.code??null},now);}}throw error;}})();pending.set(name,work);try{return await work;}finally{pending.delete(name);}
 }

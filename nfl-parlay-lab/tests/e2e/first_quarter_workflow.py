@@ -65,10 +65,15 @@ try:
   assert usage('fanduel')==2
   # The optional legacy path works only after an explicit user action.
   q.locator('summary').filter(has_text='Optional Odds API Q1 access').click()
-  q.get_by_role('button',name='Analyze optional Odds API Q1 markets',exact=True).click()
+  q.get_by_role('button',name='Analyze cached Odds API Q1 markets',exact=True).click()
+  expect(q.get_by_text('No current cached FanDuel first-quarter player props for the verified games.',exact=True)).to_be_visible()
+  assert usage('odds-api')==0
+  q.get_by_role('button',name='Refresh optional Odds API Q1 markets',exact=True).click()
   expect(q.get_by_role('article',name='Best 1Q Triple',exact=True).get_by_text('3 fresh FanDuel first-quarter selections',exact=False)).to_be_visible()
   assert usage('odds-api')>0
+  spent=usage('odds-api')
   legacy=page.request.get(base+'/api/first-quarter?provider=odds-api').json();assert legacy['diagnostics']['eligiblePlayers']==1;assert legacy['playerPropsAvailable'] is True;assert all(c['market']=='1Q passing yards' for c in legacy['candidates']);assert not legacy['best']['options'] and not legacy['aggressive']['options']
+  assert usage('odds-api')==spent
   with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();snapshot=json.loads(value);snapshot['props']=[p for p in snapshot['props'] if p['record'].get('period')=='game'];db.execute('UPDATE cache SET value=? WHERE key=?',(json.dumps(snapshot),key))
   before=(usage('fanduel'),usage('odds-api'))

@@ -1,12 +1,14 @@
 import {meteredFetch} from '@/server/providerQuota.ts';
 import {quarterGameCatalog} from '@/server/quarterGameCatalog.ts';
-import {nflTeam} from '@/server/nflEventMatching.ts';
+import {credentialFingerprint} from '@/server/credentials.ts';
+import {readOddsResearchSnapshot} from '@/server/multiProvider.ts';
+import {matchNflEvents,nflTeam} from '@/server/nflEventMatching.ts';
 import {freeSchedule} from '@/server/freeResearch.ts';
 import {quarterDate} from '@/server/quarterDiagnostics.ts';
 import {readBoard,refreshBoard,assertBoardUsable,cachedResearchBoard,providerAccessStatus,FanDuelRestError} from '@/server/fanduelRest.ts';
 import {fanduelQuarterResearch,pregameQuarterHistory} from '@/server/firstQuarterResearch.ts';
 import { NextResponse } from 'next/server';
-import { fetchEvents, fetchFirstQuarterMarkets, type FirstQuarterMarkets, OddsApiError, type ApiEvent } from '@/lib/providers/oddsApi.ts';
+import { fetchEvents, fetchFirstQuarterMarkets, type FirstQuarterMarkets, type FirstQuarterPropRow, OddsApiError, type ApiEvent } from '@/lib/providers/oddsApi.ts';
 import { currentSeason, TEAM_ABBR } from '@/lib/service.ts';
 import { loadFirstQuarterHistory, loadStatsHistory, loadCurrentInjuries } from '@/lib/providers/stats.ts';
 import { generateFirstQuarter, makeFirstQuarterCandidates,firstQuarterRejectionReasons } from '@/lib/firstQuarter.ts';
@@ -63,63 +65,110 @@ export async function GET(request: Request) {
     });
   }
   try {
-    if(process.env.PARLAY_CACHE_ONLY==='1')throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
-    const paid=meteredFetch(getDb(),'odds',key);
-    const schedule = await fetchEvents(key,paid);
-    const upcoming=schedule.events.filter(event=>Date.parse(event.commence_time)>Date.now());
-    let events=upcoming.filter(event=>(game!=='ALL'||date==='ALL'||quarterDate(event.commence_time)===date)&&(game==='ALL'||game===event.id));
-    if(game!=='ALL'&&!events.length){
-      const verified=await freeSchedule(cachedProviderFetch(getDb())),target=verified.filter(g=>g.id===game||g.espnEventId===game);
-      if(target.length===1)events=upcoming.filter(e=>nflTeam(e.home_team)===nflTeam(target[0].home_team)&&nflTeam(e.away_team)===nflTeam(target[0].away_team)&&Math.abs(Date.parse(e.commence_time)-Date.parse(target[0].commence_time))<=60000);
-      if(events.length!==1)events=[];
-    }
     const db = getDb();
+    const now = Date.now();
+    const owner = credentialFingerprint(key);
+    const scheduleKey = `first-quarter-events:v1:${owner}`;
+    const eventKey = (eventId:string) => `first-quarter-markets:v1:${owner}:${eventId}`;
+    const empty = ():CachedEventMarkets => ({
+      playerRows:[],totalRows:[],requestedMarketKeys:[],availableMarketKeys:[],
+      unmappedPlayerMarketKeys:[],playerStatus:'none',totalStatus:'none',remaining:null,
+    });
     const eventRows = new Map<string, CachedEventMarkets>();
     const fetchTimes:number[]=[];
-    let remaining: string | null = schedule.remaining;
-    for (const event of events) {
-      const cacheKey = `first-quarter-v4:${event.id}`;
-      const cached = force ? undefined : db.prepare('SELECT value, fetched_at FROM cache WHERE key = ?').get(cacheKey) as { value: string; fetched_at: number } | undefined;
-      if (cached && Date.now() - cached.fetched_at < ttl) {
-        fetchTimes.push(cached.fetched_at);
-        const value = JSON.parse(cached.value) as CachedEventMarkets;
-        eventRows.set(event.id, value);
-        remaining = value.remaining ?? remaining;
-        continue;
+    let remaining:string|null=null;
+    let events:ApiEvent[]=[];
+    if(force && process.env.PARLAY_CACHE_ONLY!=='1'){
+      const paid=meteredFetch(getDb(),'odds',key);
+      const schedule = await fetchEvents(key,paid);
+      const upcoming=schedule.events.filter(event=>Date.parse(event.commence_time)>Date.now());
+      events=upcoming.filter(event=>(game!=='ALL'||date==='ALL'||quarterDate(event.commence_time)===date)&&(game==='ALL'||game===event.id));
+      if(game!=='ALL'&&!events.length){
+        const verified=await freeSchedule(cachedProviderFetch(getDb())),target=verified.filter(g=>g.id===game||g.espnEventId===game);
+        if(target.length===1)events=upcoming.filter(e=>nflTeam(e.home_team)===nflTeam(target[0].home_team)&&nflTeam(e.away_team)===nflTeam(target[0].away_team)&&Math.abs(Date.parse(e.commence_time)-Date.parse(target[0].commence_time))<=60000);
+        if(events.length!==1)events=[];
       }
-      try {
-        const result = await fetchFirstQuarterMarkets(key, event.id,paid);
-        fetchTimes.push(Date.now());
-        console.info('[first-quarter-market-diagnostics]', {
-          eventId: event.id,
-          requestedMarketKeys: result.requestedMarketKeys,
-          availableMarketKeys: result.availableMarketKeys,
-          unmappedPlayerMarketKeys: result.unmappedPlayerMarketKeys,
-          playerStatus: result.playerStatus,
-          totalStatus: result.totalStatus,
-        });
-        const label = `${event.away_team} @ ${event.home_team}`;
-        const notice = result.playerRows.length
-          ? undefined
-          : `No FanDuel first-quarter player props are available for ${label} (${result.playerStatus === 'unsupported' ? 'player markets are unsupported by the data plan' : result.unmappedPlayerMarketKeys.length ? `unmapped quarter-player market keys were returned: ${result.unmappedPlayerMarketKeys.join(', ')}` : 'the player-market request succeeded but returned no player lines'}); full-game markets were not substituted.${result.totalRows.length ? ' Showing first-quarter totals separately.' : result.totalStatus === 'unsupported' ? ' First-quarter totals are also unsupported.' : ''}`;
-        const value: CachedEventMarkets = { ...result, notice };
-        eventRows.set(event.id, value);
-        remaining = result.remaining ?? remaining;
-        db.prepare('INSERT OR REPLACE INTO cache (key, value, fetched_at) VALUES (?, ?, ?)').run(cacheKey, JSON.stringify(value), Date.now());
-      } catch (error) {
-        const message = errorMessage(error, key);
-        eventRows.set(event.id, {
-          playerRows: [], totalRows: [], requestedMarketKeys: [], availableMarketKeys: [],
-          unmappedPlayerMarketKeys: [], playerStatus: 'none', totalStatus: 'none', remaining: null, error: message,
-        });
-        if (!(error instanceof OddsApiError && error.status === 429)) {
-          db.prepare('INSERT OR REPLACE INTO cache (key, value, fetched_at) VALUES (?, ?, ?)').run(cacheKey, JSON.stringify({
+      remaining = schedule.remaining;
+      db.prepare('INSERT OR REPLACE INTO cache (key,value,fetched_at) VALUES (?,?,?)')
+        .run(scheduleKey,JSON.stringify(upcoming),Date.now());
+      for (const event of events) {
+        const cacheKey = eventKey(event.id);
+        const cached = db.prepare('SELECT value, fetched_at FROM cache WHERE key = ?').get(cacheKey) as { value: string; fetched_at: number } | undefined;
+        if (cached && Date.now() - cached.fetched_at < ttl) {
+          fetchTimes.push(cached.fetched_at);
+          const value = JSON.parse(cached.value) as CachedEventMarkets;
+          eventRows.set(event.id, value);
+          remaining = value.remaining ?? remaining;
+          continue;
+        }
+        try {
+          const result = await fetchFirstQuarterMarkets(key, event.id,paid);
+          fetchTimes.push(Date.now());
+          console.info('[first-quarter-market-diagnostics]', {
+            eventId: event.id,
+            requestedMarketKeys: result.requestedMarketKeys,
+            availableMarketKeys: result.availableMarketKeys,
+            unmappedPlayerMarketKeys: result.unmappedPlayerMarketKeys,
+            playerStatus: result.playerStatus,
+            totalStatus: result.totalStatus,
+          });
+          const label = `${event.away_team} @ ${event.home_team}`;
+          const notice = result.playerRows.length
+            ? undefined
+            : `No FanDuel first-quarter player props are available for ${label} (${result.playerStatus === 'unsupported' ? 'player markets are unsupported by the data plan' : result.unmappedPlayerMarketKeys.length ? `unmapped quarter-player market keys were returned: ${result.unmappedPlayerMarketKeys.join(', ')}` : 'the player-market request succeeded but returned no player lines'}); full-game markets were not substituted.${result.totalRows.length ? ' Showing first-quarter totals separately.' : result.totalStatus === 'unsupported' ? ' First-quarter totals are also unsupported.' : ''}`;
+          const value: CachedEventMarkets = { ...result, notice };
+          eventRows.set(event.id, value);
+          remaining = result.remaining ?? remaining;
+          db.prepare('INSERT OR REPLACE INTO cache (key, value, fetched_at) VALUES (?, ?, ?)').run(cacheKey, JSON.stringify(value), Date.now());
+        } catch (error) {
+          const message = errorMessage(error, key);
+          eventRows.set(event.id, {
             playerRows: [], totalRows: [], requestedMarketKeys: [], availableMarketKeys: [],
             unmappedPlayerMarketKeys: [], playerStatus: 'none', totalStatus: 'none', remaining: null, error: message,
-          }), Date.now());
+          });
+          if (!(error instanceof OddsApiError && error.status === 429)) {
+            db.prepare('INSERT OR REPLACE INTO cache (key, value, fetched_at) VALUES (?, ?, ?)').run(cacheKey, JSON.stringify({
+              playerRows: [], totalRows: [], requestedMarketKeys: [], availableMarketKeys: [],
+              unmappedPlayerMarketKeys: [], playerStatus: 'none', totalStatus: 'none', remaining: null, error: message,
+            }), Date.now());
+          }
+          if (error instanceof OddsApiError && error.status === 429) break;
         }
-        if (error instanceof OddsApiError && error.status === 429) break;
       }
+
+    }else{
+      const free = await freeSchedule(cachedProviderFetch(db),now);
+      const verified = free.filter(event => game!=='ALL'||date==='ALL'||quarterDate(event.commence_time)===date);
+      const selected = verified.filter(event => game==='ALL'||event.id===game||event.espnEventId===game);
+      const attach = (source:ApiEvent[], market:(id:string)=>CachedEventMarkets|null) => {
+        const matching = matchNflEvents(source.map(event=>({id:event.id,home_team:event.home_team,
+          away_team:event.away_team,starts_at:event.commence_time})),verified);
+        for(const event of source){
+          const scheduled=matching.events.get(event.id);
+          if(!scheduled||game!=='ALL'&&![event.id,scheduled.id,scheduled.espnEventId].includes(game))continue;
+          const value=market(event.id);
+          if(!value||eventRows.has(scheduled.id))continue;
+          events.push(scheduled);
+          eventRows.set(scheduled.id,value);
+        }
+      };
+      try{
+        const recent = readOddsResearchSnapshot(db,key,'Q1',selected.length===1?selected[0].id:'ALL',now);
+        attach(recent.events,id=>{
+          const rows=(recent.rows[id]??[]).filter((row):row is FirstQuarterPropRow=>'participant' in row);
+          if(!rows.length)return null;
+          fetchTimes.push(recent.at);
+          return {...empty(),playerRows:rows,playerStatus:'available',availableMarketKeys:recent.coverage[id]??[]};
+        });
+      }catch{/* The separately keyed optional Q1 cache may still be usable. */}
+      const record=db.prepare('SELECT value FROM cache WHERE key=?').get(scheduleKey) as {value:string}|undefined;
+      if(record)attach(JSON.parse(record.value),id=>{
+        const row=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(eventKey(id)) as {value:string;fetched_at:number}|undefined;
+        if(!row||row.fetched_at>now||now-row.fetched_at>=ttl)return null;
+        fetchTimes.push(row.fetched_at);
+        return JSON.parse(row.value) as CachedEventMarkets;
+      });
+      if(!events.length)events=selected;
     }
 
     const rows = [...eventRows.values()].flatMap((value) => value.playerRows);
@@ -129,7 +178,7 @@ export async function GET(request: Request) {
     })));
     const notes = [...new Set([...eventRows.values()].flatMap((value) => [value.error, value.notice].filter((message): message is string => Boolean(message))))];
     if (!events.length) notes.push(`No upcoming NFL games are scheduled for ${date}.`);
-    if (events.length && !rows.length && !notes.length) notes.push('No FanDuel first-quarter player props were returned; no full-game markets were substituted.');
+    if (events.length && !rows.length && !notes.length) notes.push('No current cached FanDuel first-quarter player props for the verified games.');
 
     let candidates: FirstQuarterCandidate[] = [];
     const availabilityRejections:{player:string;gameId:string;market:string;reason:string}[]=[];

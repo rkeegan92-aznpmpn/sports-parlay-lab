@@ -95,14 +95,18 @@ async function oddsAnalysis(snapshot:Snapshot,games:Games,f:typeof fetch,now:num
  }
  return {quotes,full,quarter,playerDiagnostics};
 }
+export function readOddsResearchSnapshot(db:Db,key:string,period:Period,game:string,now=Date.now()){
+ const snapshot=(json<Snapshot>(db,snapshotKey(key,period,game))??(game!=='ALL'?json<Snapshot>(db,snapshotKey(key,period,'ALL')):null));if(!snapshot)throw new Error('No cached snapshot for this mode/selection. Refresh this provider explicitly.');
+ const failed=json<{at:number}>(db,failureKey(key,period)),pause=json<{until:number}>(db,pauseKey(key));
+ if(failed&&failed.at>=snapshot.at||snapshot.at>now||pause&&pause.until>now)throw new Error('Provider failure/pause invalidates this provider snapshot; other providers remain independent.');
+ return snapshot;
+}
 export async function multiResearch(db:Db,keys:ProviderKeys,period:Period,game='ALL',f:typeof fetch=fetch,now=Date.now(),testMode=false,slateGameIds?:ReadonlySet<string>,paper?:{recorded:ReadonlyMap<RiskOption,Ticket>;reserved:ReadonlySet<string>}){
  const games=await freeSchedule(f,now),selected=games.filter(g=>(game==='ALL'||g.id===game)&&(!slateGameIds||slateGameIds.has(g.id))),results=await Promise.allSettled((['fanduelapi','odds-api','propline'] as const).map(async provider=>{
   const key=keys[provider];if(!key)throw new Error('Not configured. No provider request made.');
   if(provider==='propline'){const snapshot=cachedPropLine(db,key,period,game,now);return {provider,coverage:[...new Set(Object.values(snapshot.coverage).flat())],...await oddsAnalysis(snapshot,selected,f,now,provider),note:`PropLine explicit period snapshot; ${snapshot.rejections.join(' ')||'No parser rejection recorded.'} Missing Q1/alternate markets are not invented.`};}
   if(provider==='odds-api'){
-   const snapshot=(json<Snapshot>(db,snapshotKey(key,period,game))??(game!=='ALL'?json<Snapshot>(db,snapshotKey(key,period,'ALL')):null));if(!snapshot)throw new Error('No cached snapshot for this mode/selection. Refresh this provider explicitly.');
-   const failed=json<{at:number}>(db,failureKey(key,period)),pause=json<{until:number}>(db,pauseKey(key));
-   if(failed&&failed.at>=snapshot.at||pause&&pause.until>now)throw new Error('Provider failure/pause invalidates this provider snapshot; other providers remain independent.');
+   const snapshot=readOddsResearchSnapshot(db,key,period,game,now);
    return {provider,coverage:[...new Set(Object.values(snapshot.coverage).flat())],...await oddsAnalysis(snapshot,selected,f,now),note:'At most four matched games collected per explicit refresh; no coverage outside cached selection is assumed.'};
   }
   const board=readBoard(db,key);if(!board)throw new Error('No cached board. Refresh explicitly.');assertBoardUsable(db,key,board);

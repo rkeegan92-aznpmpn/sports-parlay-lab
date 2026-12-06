@@ -2,7 +2,7 @@ import {dailyResetTime,meteredFetch,providerBudget} from '@/server/providerQuota
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
-import { archivedFullPropLine, PROPLINE_BASE } from '@/server/propline.ts';
+import { archivedFullPropLine, propLineCredentialId, PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
 import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
@@ -44,7 +44,7 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
     if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new RefreshFailure('PropLine returned an invalid snapshot.');
     const missing=new Set(response.headers.get('x-propline-missing-markets')?.split(',').map(value=>value.trim()));
     const quota=response.headers.get('x-daily-remaining');
-    const snapshot = { quotaResetAt:dailyResetTime(response.headers.get('x-daily-reset')), fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
+    const snapshot = { credentialId:propLineCredentialId(key), quotaResetAt:dailyResetTime(response.headers.get('x-daily-reset')), fetchedAt: new Date().toISOString(), data, quotaRemaining: quota&&/^\d+$/.test(quota)?quota:null,
       missingMarkets:markets.split(',').filter(market=>missing.has(market)) };
     getDb().prepare('INSERT INTO cache (key,value,fetched_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at')
       .run(cacheKey, JSON.stringify(snapshot), Date.parse(snapshot.fetchedAt));
