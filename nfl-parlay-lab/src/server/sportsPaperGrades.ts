@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
 import type Database from 'better-sqlite3';
 import { SPORT_FEEDS, type FeedSport, type Pick, type Book } from '../lib/sports/slate.ts';
@@ -184,7 +185,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         let result: unknown = cached ? JSON.parse(cached.value) : null;
         const terminal=['final','cancelled'].includes(String(object(result).status));
         const ttl=terminal&&!selectedSport ? 6*3600_000 : 15*60_000;
-        if (key && process.env.PARLAY_CACHE_ONLY!=='1' && !paused && (!cached || now-cached.fetched_at >= ttl)) {
+        if (key && !oddsCacheOnly() && !paused && (!cached || now-cached.fetched_at >= ttl)) {
           try {
             const url = `${PROPLINE_BASE}/sports/${SPORT_FEEDS[sport].key}/events/${leg.event}/stats`;
             const response = await meteredFetch(db,'propline',key,f,()=>now)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});

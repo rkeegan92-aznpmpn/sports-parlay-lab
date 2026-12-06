@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import {dailyResetTime,lastPropLineRateLimit,meteredFetch,propLineRateLimit,providerBudget,retryAfterTime} from './providerQuota.ts';
 // Independent server-only adapter. Official contract: https://api.prop-line.com/openapi.json
 import type Database from 'better-sqlite3';
@@ -137,7 +138,7 @@ export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free
   }
   if(usable)return old;
  }}catch{/* Explicit request may recover an expired/failed cache; pause already enforced. */}
- if(process.env.PARLAY_CACHE_ONLY==='1')throw new PropLineError('Provider refresh is disabled in cache-only mode.',503);
+ if(oddsCacheOnly())throw new PropLineError('Provider refresh is disabled in cache-only mode.',503);
  let pending=inFlight.get(db);if(!pending){pending=new Map();inFlight.set(db,pending);}const name=cacheKey(key,p,game);if(pending.has(name))return pending.get(name)!;
  let attempted=false,calls=0;
  const get=async(path:string,params:Record<string,string>)=>{

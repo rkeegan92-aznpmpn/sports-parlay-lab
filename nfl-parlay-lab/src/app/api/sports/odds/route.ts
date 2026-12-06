@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from '@/server/providerMode.ts';
 import {dailyResetTime,meteredFetch,providerBudget} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
@@ -82,7 +83,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const key = process.env.PROPLINE_API_KEY?.trim();
     let status = fresh ? 'cached' : snapshot ? 'stale' : key ? 'empty' : 'not_configured';
     let error: string | undefined;
-    if (refreshRequested && (!fresh||!full) && process.env.PARLAY_CACHE_ONLY==='1') {
+    if (refreshRequested && (!fresh||!full) && oddsCacheOnly()) {
       error='Provider refresh is disabled in cache-only mode.';
     } else if (refreshRequested && (!fresh||!full) && key) {
       try {
@@ -145,7 +146,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       quotaResetAt:snapshot?.quotaResetAt??null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
-      archive:archived,cacheOnly:process.env.PARLAY_CACHE_ONLY==='1',keyConfigured:!!key,
+      archive:archived,cacheOnly:oddsCacheOnly(),keyConfigured:!!key,
       ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
         ...option,
         ...(option.missing&&{missing:slate.reason??(slate.label?`${option.missing} Only selections from ${slate.label} are eligible for this batch.`:option.missing)}),

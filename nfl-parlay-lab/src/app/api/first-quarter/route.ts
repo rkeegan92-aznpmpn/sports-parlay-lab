@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from '@/server/providerMode.ts';
 import {meteredFetch} from '@/server/providerQuota.ts';
 import {quarterGameCatalog} from '@/server/quarterGameCatalog.ts';
 import {credentialFingerprint} from '@/server/credentials.ts';
@@ -78,7 +79,7 @@ export async function GET(request: Request) {
     const fetchTimes:number[]=[];
     let remaining:string|null=null;
     let events:ApiEvent[]=[];
-    if(force && process.env.PARLAY_CACHE_ONLY!=='1'){
+    if(force && !oddsCacheOnly()){
       const paid=meteredFetch(getDb(),'odds',key);
       const schedule = await fetchEvents(key,paid);
       const upcoming=schedule.events.filter(event=>Date.parse(event.commence_time)>Date.now());

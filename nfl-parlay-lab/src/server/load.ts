@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
 import { credentialFingerprint, liveCacheKey } from './credentials.ts';
 import { getDb } from './db.ts';
@@ -85,7 +86,7 @@ async function loadData(force = false): Promise<LoadResult> {
   }
   const db=getDb(), cooldownKey=`odds:cooldown:${credentialFingerprint(key)}`;
   const ttl = Number(process.env.ODDS_CACHE_MIN ?? 30) * 60000, cacheKey = `${liveCacheKey(key)}:${MODEL_VERSION}`;
-  if(process.env.PARLAY_CACHE_ONLY==='1'){
+  if(oddsCacheOnly()){
     const row=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
     if(row&&now-row.fetched_at>=0&&now-row.fetched_at<ttl){
       const cached=JSON.parse(row.value) as LoadResult;

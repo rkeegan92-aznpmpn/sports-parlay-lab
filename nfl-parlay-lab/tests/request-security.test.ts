@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from '../src/server/providerMode.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -177,6 +178,33 @@ test('quota opens exactly at 5 p.m. Phoenix for a recorded midnight UTC daily re
     assert.equal(calls,2);
   }finally{
     if(original===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=original;
+    db.close();
+  }
+});
+
+test('Railway enforces cache-only mode and blocks metered calls before reserving quota',async()=>{
+  const db=new Database(':memory:');
+  db.exec(SCHEMA);
+  const railway=process.env.RAILWAY_ENVIRONMENT_ID;
+  const cacheOnly=process.env.PARLAY_CACHE_ONLY;
+  try{
+    assert.equal(oddsCacheOnly({}),false);
+    assert.equal(oddsCacheOnly({PARLAY_CACHE_ONLY:'1'}),true);
+    assert.equal(oddsCacheOnly({PARLAY_CACHE_ONLY:'0',RAILWAY_ENVIRONMENT_ID:'railway-fixture'}),true);
+    process.env.RAILWAY_ENVIRONMENT_ID='railway-fixture';
+    process.env.PARLAY_CACHE_ONLY='0';
+    const urls={propline:'https://api.prop-line.com/v1/sports/football_nfl/odds',
+      odds:'https://api.the-odds-api.com/v4/sports/americanfootball_nfl/odds',
+      fanduel:'https://fanduelapi.com/api/v1/props'} as const;
+    for(const provider of ['propline','odds','fanduel'] as const){
+      const request=meteredFetch(db,provider,'fixture-key',async()=>assert.fail('Railway must never reach the provider'));
+      const response=await request(urls[provider]);
+      assert.equal(response.headers.get('x-parlay-quota-block'),'disabled');
+    }
+    assert.deepEqual(db.prepare('SELECT COUNT(*) n FROM request_limits').get(),{n:0});
+  }finally{
+    if(railway===undefined)delete process.env.RAILWAY_ENVIRONMENT_ID;else process.env.RAILWAY_ENVIRONMENT_ID=railway;
+    if(cacheOnly===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=cacheOnly;
     db.close();
   }
 });

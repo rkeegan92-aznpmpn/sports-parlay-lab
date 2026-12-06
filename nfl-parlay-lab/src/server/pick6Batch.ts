@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import type Database from 'better-sqlite3';
 import type {Ticket} from '../lib/types.ts';
 import type {ResearchSlot} from '../lib/fourOptions.ts';
@@ -32,7 +33,7 @@ export async function pick6Batch(db:Db,keys:ProviderKeys,target:BatchTarget,test
   const funds=(db.prepare('SELECT COALESCE(SUM(amount_cents),0) n FROM paper_ledger').get() as {n:number}).n;
   if(funds<1000)throw new Pick6BatchError('Insufficient available virtual funds for a $10 ticket. No PropLine request made; existing tickets and ledger are unchanged.');
  }
- const cacheOnly=process.env.PARLAY_CACHE_ONLY==='1';
+ const cacheOnly=oddsCacheOnly();
  const sources=cacheOnly?keys:{fanduelapi:'','odds-api':'',propline:keys.propline??''};
  let cached=false;try{const snapshot=cachedPropLine(db,keys.propline??'','FULL','ALL',clock());cached=snapshot.at<=clock()&&clock()-snapshot.at<300000;}catch{/* Adapter enforces credentials, active cooldowns and explicit recovery. */}
  progress({stage:cached||cacheOnly?'cache':'refresh',message:cacheOnly?'Analyzing saved provider snapshots in cache-only mode.':cached?'Reusing the shared five-minute PropLine cache; no odds request needed.':'Refreshing only PropLine once if permitted; other paid providers will not be contacted.'});

@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
 import {refreshPropLine,cachedPropLine,propLineStatus,propLineEvidence,type PropLineRow} from './propline.ts';
 import type Database from 'better-sqlite3';
@@ -52,7 +53,7 @@ export async function refreshOddsSnapshot(db:Db,key:string,period:Period,game:st
  const pause=json<{until:number;status:number}>(db,pauseKey(key));if(pause&&pause.until>now)throw new OddsApiError('Odds API is paused until '+new Date(pause.until).toISOString()+'. No request made.',pause.status);
  const cacheKey=snapshotKey(key,period,game),old=json<Snapshot>(db,cacheKey),failed=json<{at:number}>(db,failureKey(key,period));
  if(old&&now-old.at>=0&&now-old.at<300000&&(!failed||failed.at<old.at))return old;
- if(process.env.PARLAY_CACHE_ONLY==='1')throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
+ if(oddsCacheOnly())throw new OddsApiError('Provider refresh is disabled in cache-only mode.',503);
  let flight=pending.get(db);if(!flight){flight=new Map();pending.set(db,flight);}if(flight.has(cacheKey))return flight.get(cacheKey)!;
  const work=(async()=>{let attempted=false;try{
   const games=await freeSchedule(free,now),selected=games.filter(g=>game==='ALL'||g.id===game);

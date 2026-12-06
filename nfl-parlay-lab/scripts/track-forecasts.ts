@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { oddsCacheOnly } from '../src/server/providerMode.ts';
 const { loadEnvConfig } = createRequire(import.meta.url)('@next/env');
 const appDirectory = fileURLToPath(new URL('../', import.meta.url));
 process.chdir(appDirectory); // Match the Next app's relative DB_PATH, even when launched from the repository root.
@@ -19,7 +20,7 @@ try {
   const {OddsApiError}=await import('../src/lib/providers/oddsApi.ts');
   const { collectionCycle } = await import('../src/server/collectionCycle.ts');
   const { acquireCollector, heartbeat, collectorAttempt, collectorResult, stopCollector } = await import('../src/server/collector.ts');
-  const settleOnly = process.argv.includes('--settle-only') || process.env.COLLECTOR_MODE === 'settle-only', watch = process.argv.includes('--watch');
+  const settleOnly = oddsCacheOnly() || process.argv.includes('--settle-only') || process.env.COLLECTOR_MODE === 'settle-only', watch = process.argv.includes('--watch');
   const db = getDb(), owner = randomUUID();
   const initial=collectionPolicy(db,key,settleOnly?'settle-only':process.env.COLLECTOR_MODE);
   if (!acquireCollector(db, owner, Date.now(), initial.capture ? 'capture-and-settle' : 'settle-only')) {

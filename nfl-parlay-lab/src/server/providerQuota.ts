@@ -1,3 +1,4 @@
+import {oddsCacheOnly} from './providerMode.ts';
 import {createHash} from 'node:crypto';
 import type Database from 'better-sqlite3';
 import {takeRequestSlot} from './requestSecurity.ts';
@@ -70,7 +71,7 @@ export function meteredFetch(db:Database.Database,provider:Provider,key:string,f
     const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
     if(url.origin!==`https://${config.host}`||url.username||url.password)throw new Error('Unexpected provider destination.');
     const limit=providerLimit(provider);
-    if(process.env.PARLAY_CACHE_ONLY==='1'||limit===0)return deny(3600,'disabled');
+    if(oddsCacheOnly()||limit===0)return deny(3600,'disabled');
     const now=clock();
     const retry=db.transaction(()=>{
       const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
