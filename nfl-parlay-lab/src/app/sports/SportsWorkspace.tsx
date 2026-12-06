@@ -15,7 +15,7 @@ type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; quotaResetAt?: number | null; options?: Option[]; error?: string;
   quotaBudget?:{limit:number;remaining:number;resetAt:number;cooldownUntil:number|null}|null;
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
-  archive?:Archive|null;cacheOnly?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean};
+  archive?:Archive|null;cacheOnly?:boolean;manualRefreshEnabled?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean};
 
 function ArchivedLines({archive}:{archive:Archive}){
   const [limit,setLimit]=useState(30);
@@ -39,6 +39,9 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
   const [source,setSource]=useState<'propline'|PracticeSource>('propline');
   const [urlReady,setUrlReady]=useState(false);
   const [nflWindow,setNflWindow]=useState<'week'|'sunday'>('week');
+  const [quotaMessage,setQuotaMessage]=useState('');
+  const [savingLimit,setSavingLimit]=useState(false);
+  const [refreshing,setRefreshing]=useState(false);
   const [count, setCount] = useState(6);
   const [loaded, setLoaded] = useState<{endpoint:string;feed:Feed}|null>(null);
   const [generation,setGeneration]=useState<{endpoint:string;message:string}|null>(null);
@@ -101,7 +104,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
     setGeneration(generate?{endpoint,message:'Generating from cached odds…'}:null);
     try {
       const response = await fetch(endpoint, {method, cache:'no-store',credentials:'same-origin',redirect:'error',
-        ...(method==='POST'&&{headers:{'X-Parlay-Action':'1'}})});
+        ...(method==='POST'&&{headers:{'X-Parlay-Action':'1','Content-Type':'application/json'},body:JSON.stringify({confirmRefresh:true})})});
       const result = await response.json() as Feed;
       if(!response.ok)throw new Error(response.status===401?'Use Administrator sign-in, then try refreshing again.'
         :response.status===403?'Refresh was blocked. Reopen the workspace from the app’s main address and try again.'
@@ -120,6 +123,24 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
         setGeneration(null);
       }
     }
+  }
+  async function refreshBoard(){
+    if(!window.confirm('Send up to one PropLine request? The provider may charge credits.'))return;
+    setRefreshing(true);
+    try{await load(endpoint,'POST');}finally{setRefreshing(false);}
+  }
+  async function saveLimit(value:FormDataEntryValue|null){
+    setQuotaMessage('');
+    setSavingLimit(true);
+    try{
+      const response=await fetch('/api/sports/odds',{method:'PATCH',credentials:'same-origin',
+        headers:{'X-Parlay-Action':'1','Content-Type':'application/json'},body:JSON.stringify({dailyLimit:Number(value)})});
+      const result=await response.json();
+      if(!response.ok)throw new Error(response.status===401?'Use Administrator sign-in, then try again.':result.error);
+      setQuotaMessage('App daily allowance saved. Requests already used still count.');
+      await load(endpoint,'GET');
+    }catch(error){setQuotaMessage(error instanceof Error?error.message:'Could not save the daily allowance.');}
+    finally{setSavingLimit(false);}
   }
   useEffect(() => {
     if(source==='propline')void load(endpoint, 'GET');
@@ -200,7 +221,7 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           </select></label>}
           {source==='propline'&&<><button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!canGenerate}
             aria-describedby={!canGenerate?'generate-ticket-reason':undefined} onClick={()=>void load(endpoint,'GET',true)}>Generate Ticket</button>
-          <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!feed||feed.cacheOnly} onClick={() => void load(endpoint, 'POST')}>Refresh PropLine</button></>}
+          <button type="button" className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50" disabled={!feed?.manualRefreshEnabled||!feed.quotaBudget?.remaining||!!feed.quotaBudget.cooldownUntil||refreshing} onClick={()=>void refreshBoard()}>Refresh PropLine</button></>}
         </div>
         {source==='propline'?<>
         {!canGenerate&&<p id="generate-ticket-reason">{generationReason}</p>}
@@ -214,12 +235,21 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <p role="status">Status: {feed ? feed.status ?? 'unavailable' : 'Loading'}</p>
           <p>Last fetched: {feed?.fetchedAt ? new Date(feed.fetchedAt).toLocaleString() : 'Not yet'}</p>
           {feed?.keyConfigured===false&&<p>PropLine credentials are not configured on the server.</p>}
-          {feed?.cacheOnly&&<p>Cache-only is enabled. Use Demo mode or Manual projections for practice.</p>}
-          {feed?.quotaRemaining != null && <p>PropLine reported {feed.quotaRemaining} requests remaining when this snapshot was fetched.</p>}
+          {feed?.cacheOnly&&<p>Automatic provider refreshes are disabled. Administrators can confirm a manual refresh.</p>}
+          {feed&&<p>Provider-reported requests remaining: {feed.quotaRemaining??'Unknown'}{feed.quotaRemaining!=null&&' at last snapshot'}.</p>}
           {feed?.quotaResetAt&&<p>Provider reset reported at last fetch: {new Date(feed.quotaResetAt).toLocaleString()}.</p>}
           {feed?.quotaBudget&&<p>App refresh budget: {feed.quotaBudget.remaining} of {feed.quotaBudget.limit} requests left.
             Resets {new Date(feed.quotaBudget.resetAt).toLocaleString()}.
             {feed.quotaBudget.cooldownUntil&&` Provider cooldown until ${new Date(feed.quotaBudget.cooldownUntil).toLocaleString()}.`}</p>}
+          {feed?.quotaBudget&&<details>
+            <summary>Administrator quota settings</summary>
+            <form key={feed.quotaBudget.limit} onSubmit={e=>{e.preventDefault();void saveLimit(new FormData(e.currentTarget).get('limit'));}}>
+              <label>App daily PropLine allowance <input name="limit" type="number" min={0} max={99999} required defaultValue={feed.quotaBudget.limit}/></label>
+              <button type="submit" disabled={savingLimit} className="ml-2 rounded border px-2">Save allowance</button>
+            </form>
+            <p>PropLine still applies its own limits and cooldowns.</p>
+          </details>}
+          {quotaMessage&&<p role="status">{quotaMessage}</p>}
           {feed?.error && <p>{feed.error}</p>}
         </div>
         {feed?.archive?.lines.length? <ArchivedLines key={endpoint} archive={feed.archive}/>:null}

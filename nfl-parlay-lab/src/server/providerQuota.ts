@@ -36,9 +36,17 @@ export function propLineRateLimit(headers: Headers, now: number, detail?: unknow
     retryAt: deadlines.length ? Math.max(now + 1000, ...deadlines) : fallback};
 }
 const scopeKey=(provider:Provider,key:string)=>provider+':'+createHash('sha256').update(key).digest('hex').slice(0,24);
-const providerLimit=(provider:Provider)=>{
+const propLineLimitKey='settings:propline:daily-limit';
+export const MAX_PROPLINE_DAILY_LIMIT=99999;
+export function setPropLineDailyLimit(db:Database.Database,limit:number,now=Date.now()){
+  if(!Number.isInteger(limit)||limit<0||limit>MAX_PROPLINE_DAILY_LIMIT)throw new RangeError('Invalid daily limit.');
+  db.prepare('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)')
+    .run(propLineLimitKey,String(limit),now);
+}
+const providerLimit=(db:Database.Database,provider:Provider)=>{
   const {env,limit}=providers[provider];
-  const raw=process.env[env];
+  const saved=provider==='propline'?db.prepare('SELECT value FROM cache WHERE key=?').get(propLineLimitKey) as {value:string}|undefined:undefined;
+  const raw=saved?.value??process.env[env];
   return raw===undefined?limit:/^\d{1,5}$/.test(raw)?Number(raw):0;
 };
 
@@ -49,33 +57,47 @@ export function lastPropLineRateLimit(db:Database.Database,key:string){
   catch{return null;}
 }
 
+function cooldownUntil(db:Database.Database,provider:Provider,scope:string,now:number){
+  const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
+  let until=pause?.until_ms??0;
+  if(provider==='propline'){
+    const legacy=db.prepare('SELECT value FROM cache WHERE key=?')
+      .get(`propline:cooldown:${scope.slice('propline:'.length)}`) as {value:string}|undefined;
+    try {
+      const saved=legacy?JSON.parse(legacy.value)?.until:undefined;
+      if(Number.isSafeInteger(saved))until=Math.max(until,saved);
+    } catch {/* The independently stored cooldown still applies. */}
+  }
+  return until>now?until:null;
+}
+
 export function providerBudget(db:Database.Database,provider:Provider,key:string,now=Date.now()){
   const scope=scopeKey(provider,key);
   const start=Math.floor(now/day)*day;
   const counter=db.prepare('SELECT used FROM request_limits WHERE bucket=? AND window_start=?')
     .get('provider:'+scope,start) as {used:number}|undefined;
-  const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
-  const limit=providerLimit(provider);
+  const limit=providerLimit(db,provider);
   return {limit,remaining:Math.max(0,limit-(counter?.used??0)),resetAt:start+day,
-    cooldownUntil:pause&&pause.until_ms>now?pause.until_ms:null};
+    cooldownUntil:cooldownUntil(db,provider,scope,now)};
 }
 
 const deny=(retry:number,reason:string)=>Response.json({error:'Provider requests are paused by the local quota policy.'},
   {status:429,headers:{'Retry-After':String(retry),'Cache-Control':'no-store','X-Parlay-Quota-Block':reason}});
 
 /** Reserve a request before calling the upstream, including pagination, retries and collector calls. */
-export function meteredFetch(db:Database.Database,provider:Provider,key:string,f:typeof fetch=fetch,clock:()=>number=Date.now):typeof fetch {
+export function meteredFetch(db:Database.Database,provider:Provider,key:string,f:typeof fetch=fetch,clock:()=>number=Date.now,manualPropLineRefresh=false):typeof fetch {
   const config=providers[provider];
   const scope=scopeKey(provider,key);
   return async(input,init)=>{
     const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
     if(url.origin!==`https://${config.host}`||url.username||url.password)throw new Error('Unexpected provider destination.');
-    const limit=providerLimit(provider);
-    if(oddsCacheOnly()||limit===0)return deny(3600,'disabled');
+    if(oddsCacheOnly()&&!(provider==='propline'&&manualPropLineRefresh))return deny(3600,'disabled');
     const now=clock();
     const retry=db.transaction(()=>{
-      const pause=db.prepare('SELECT until_ms FROM provider_cooldowns WHERE provider=?').get(scope) as {until_ms:number}|undefined;
-      if(pause&&pause.until_ms>now)return deny(Math.ceil((pause.until_ms-now)/1000),'cooldown');
+      const limit=providerLimit(db,provider);
+      if(limit===0)return deny(3600,'disabled');
+      const until=cooldownUntil(db,provider,scope,now);
+      if(until!==null)return deny(Math.ceil((until-now)/1000),'cooldown');
       const seconds=takeRequestSlot(db,'provider:'+scope,limit,day,now);
       return seconds===null?null:deny(seconds,'daily-limit');
     }).immediate();

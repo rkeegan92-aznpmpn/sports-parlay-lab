@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {SCHEMA} from '../src/server/db.ts';
 import {apiAccess,takeRequestSlot} from '../src/server/requestSecurity.ts';
-import {meteredFetch,providerBudget} from '../src/server/providerQuota.ts';
+import {meteredFetch,providerBudget,setPropLineDailyLimit} from '../src/server/providerQuota.ts';
 
 const password='simulated-test-administrator-secret';
 const auth='Basic '+Buffer.from('admin:'+password).toString('base64');
@@ -207,4 +207,33 @@ test('Railway enforces cache-only mode and blocks metered calls before reserving
     if(cacheOnly===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=cacheOnly;
     db.close();
   }
+});
+
+test('an explicit PropLine refresh honors the saved cap and recorded upstream cooldown in cache-only mode',async()=>{
+ const db=new Database(':memory:');
+ db.exec(SCHEMA);
+ const previous=process.env.PARLAY_CACHE_ONLY;
+ process.env.PARLAY_CACHE_ONLY='1';
+ const now=Date.parse('2026-12-06T12:00:00Z');
+ let calls=0;
+ const upstream:typeof fetch=async()=>{
+   calls++;
+   return Response.json({detail:{error:'burst_limit_exceeded'}},{status:429,headers:{'retry-after':'45'}});
+ };
+ try{
+  const key='fixture-key',url='https://api.prop-line.com/v1/sports/football_nfl/odds';
+  setPropLineDailyLimit(db,1,now);
+  const automatic=meteredFetch(db,'propline',key,upstream,()=>now);
+  const manual=meteredFetch(db,'propline',key,upstream,()=>now,true);
+  assert.equal((await automatic(url)).headers.get('x-parlay-quota-block'),'disabled');
+  assert.equal((await manual(url)).status,429);
+  assert.equal(providerBudget(db,'propline',key,now).remaining,0);
+  setPropLineDailyLimit(db,5,now);
+  assert.equal(providerBudget(db,'propline',key,now).remaining,4);
+  assert.equal((await manual(url)).headers.get('x-parlay-quota-block'),'cooldown');
+  assert.equal(calls,1);
+ }finally{
+  if(previous===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=previous;
+  db.close();
+ }
 });

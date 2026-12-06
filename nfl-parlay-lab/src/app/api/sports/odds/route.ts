@@ -1,5 +1,5 @@
 import {oddsCacheOnly} from '@/server/providerMode.ts';
-import {dailyResetTime,meteredFetch,providerBudget} from '@/server/providerQuota.ts';
+import {dailyResetTime,meteredFetch,providerBudget,MAX_PROPLINE_DAILY_LIMIT,setPropLineDailyLimit} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
 import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
 import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
@@ -39,7 +39,7 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
     const markets=(book==='fanduel'?sportsbookMarkets(sport):[...Object.keys(projectionStats[sport]),...researchMarkets[sport]]).join(',');
     // Bulk odds returns the full event array. Alternate lines ride their base market.
     url.search = new URLSearchParams({ markets, bookmakers: book==='fanduel'?BOOKS.join(','):'prizepicks,underdog', max_age: '1800' }).toString();
-    const response = await meteredFetch(getDb(),'propline',key)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
+    const response = await meteredFetch(getDb(),'propline',key,fetch,Date.now,true)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
     if (!response.ok) throw new RefreshFailure(refreshFailure(response));
     const data: unknown = await response.json();
     if (!Array.isArray(data) || JSON.stringify(data).includes(key)) throw new RefreshFailure('PropLine returned an invalid snapshot.');
@@ -83,9 +83,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const key = process.env.PROPLINE_API_KEY?.trim();
     let status = fresh ? 'cached' : snapshot ? 'stale' : key ? 'empty' : 'not_configured';
     let error: string | undefined;
-    if (refreshRequested && (!fresh||!full) && oddsCacheOnly()) {
-      error='Provider refresh is disabled in cache-only mode.';
-    } else if (refreshRequested && (!fresh||!full) && key) {
+    if (refreshRequested && (!fresh||!full) && key) {
       try {
         snapshot = await refresh(sport, book, key, cacheKey);
         status = 'updated';
@@ -146,7 +144,7 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       fetchedAt: snapshot?.fetchedAt ?? null, quotaRemaining: snapshot?.quotaRemaining ?? null,
       quotaResetAt:snapshot?.quotaResetAt??null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
-      archive:archived,cacheOnly:oddsCacheOnly(),keyConfigured:!!key,
+      archive:archived,cacheOnly:oddsCacheOnly(),manualRefreshEnabled:!!key,keyConfigured:!!key,
       ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
         ...option,
         ...(option.missing&&{missing:slate.reason??(slate.label?`${option.missing} Only selections from ${slate.label} are eligible for this batch.`:option.missing)}),
@@ -159,4 +157,34 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
 }
 
 export const GET = (request: NextRequest) => handle(request, false);
-export const POST = (request: NextRequest) => handle(request, true);
+// Middleware requires admin authentication and the existing same-origin action checks
+// for both mutations. Only an explicit confirmed POST can reach the meter.
+export async function POST(request: NextRequest) {
+  if (await readAction(request, 'confirmRefresh') !== true) {
+    return NextResponse.json({error:'Confirm the manual refresh. Cache-only analysis remains available.'},{status:400});
+  }
+  return handle(request, true);
+}
+
+async function readAction(request: NextRequest, field: string): Promise<unknown> {
+  try {
+    const text=await request.text();
+    if(text.length>256)return undefined;
+    const value=JSON.parse(text);
+    return value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1?value[field]:undefined;
+  } catch {return undefined;}
+}
+
+export async function PATCH(request: NextRequest) {
+  const limit=await readAction(request,'dailyLimit');
+  if(typeof limit!=='number'||!Number.isInteger(limit)||limit<0||limit>MAX_PROPLINE_DAILY_LIMIT){
+    return NextResponse.json({error:`Enter a whole number between 0 and ${MAX_PROPLINE_DAILY_LIMIT}.`},{status:400});
+  }
+  try{
+    const db=getDb();
+    setPropLineDailyLimit(db,limit);
+    return NextResponse.json({dailyLimit:limit});
+  }catch{
+    return NextResponse.json({error:'The daily allowance could not be saved.'},{status:503});
+  }
+}
