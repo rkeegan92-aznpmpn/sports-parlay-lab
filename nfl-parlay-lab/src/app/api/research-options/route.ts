@@ -1,4 +1,5 @@
 import {NextResponse} from 'next/server';
+import {oddsCacheOnly} from '@/server/providerMode.ts';
 import {getDb} from '@/server/db.ts';
 import {cachedProviderFetch} from '@/server/load.ts';
 import {multiResearch,multiProviderStatus,refreshSelectedProvider} from '@/server/multiProvider.ts';
@@ -18,7 +19,9 @@ export async function POST(request:Request){
   let refreshFailure:null|{provider:string;httpStatus:number;message:string}=null;
   if(body.action==='refresh-provider'){
    if(!['fanduelapi','odds-api','propline'].includes(body.provider))return NextResponse.json({error:'Provider adapter unavailable. No request made.'},{status:400,headers});
-   try{await refreshSelectedProvider(db,credentials,body.provider,body.period,body.game);}catch(e){refreshFailure={provider:body.provider,httpStatus:e instanceof FanDuelRestError||e instanceof OddsApiError?e.status:503,message:e instanceof FanDuelRestError||e instanceof OddsApiError?e.message:'Selected provider unavailable; existing independent caches are analyzed without refreshing another provider.'};}
+   const manualQ1=body.provider==='propline'&&body.period==='Q1'&&body.confirmRefresh===true;
+   if(oddsCacheOnly()&&body.provider==='propline'&&body.period==='Q1'&&!manualQ1)return NextResponse.json({error:'Confirm the manual PropLine Q1 refresh. No provider request made.'},{status:400,headers});
+   try{await refreshSelectedProvider(db,credentials,body.provider,body.period,body.game,fetch,Date.now(),manualQ1);}catch(e){refreshFailure={provider:body.provider,httpStatus:e instanceof FanDuelRestError||e instanceof OddsApiError?e.status:503,message:e instanceof FanDuelRestError||e instanceof OddsApiError?e.message:'Selected provider unavailable; existing independent caches are analyzed without refreshing another provider.'};}
   }
   return NextResponse.json({...await multiResearch(db,credentials,body.period,body.game,cachedProviderFetch(db),Date.now(),body.testMode===true),refreshFailure},{status:refreshFailure?207:200,headers});
  }catch(e){return NextResponse.json({error:e instanceof FanDuelRestError||e instanceof OddsApiError?e.message:'Research unavailable: free schedule/player data or persistent storage could not be verified. No substitute picks created.'},{status:e instanceof FanDuelRestError||e instanceof OddsApiError?Math.max(400,e.status||503):503,headers});}
