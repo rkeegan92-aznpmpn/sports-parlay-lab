@@ -13,7 +13,12 @@ const paperKickoff=process.env.PARLAY_E2E_PAPER==='1'?process.env.PARLAY_E2E_PAP
 if(process.env.PARLAY_E2E_PAPER==='1'&&(!paperKickoff||!Number.isFinite(Date.parse(paperKickoff))))throw new Error('Paper fixture requires a fixed synthetic kickoff');
 if(process.env.PARLAY_E2E_FINAL==='1')finishFixtureGames();
 const day=paperKickoff?nflDate(paperKickoff):process.env.PARLAY_E2E_SUNDAY==='1'?nextSundayDate():new Date(Date.now()+(process.env.PARLAY_E2E_FINAL==='1'?-7:3)*864e5).toISOString().slice(0,10);
-const fixtureKickoff=paperKickoff??day+'T18:00:00Z';
+// Sunday fixtures must remain pregame even when the suite runs after the normal kickoff.
+// Keep the Eastern slate date and use one shared timestamp for schedule and odds.
+const defaultKickoff=day+'T18:00:00Z';
+const candidate=new Date(Math.ceil((Date.now()+60*60_000)/60_000)*60_000).toISOString();
+const sundayKickoff=process.env.PARLAY_E2E_SUNDAY==='1'&&Date.parse(defaultKickoff)<=Date.now()&&nflDate(candidate)===day?candidate:defaultKickoff;
+const fixtureKickoff=paperKickoff??sundayKickoff;
 const callLog=process.env.PARLAY_E2E_CALL_LOG;
 const callLogDir=callLog?relative(tmpdir(),dirname(callLog)):'';
 const isolatedCallLog=callLog&&isAbsolute(callLog)&&!isAbsolute(callLogDir)&&callLogDir.split(sep)[0].startsWith('parlay-e2e-');
@@ -38,7 +43,7 @@ globalThis.fetch=async(input,init)=>{
   if(new Headers(init?.headers).get('Authorization')!=='Bearer fd_e2e_fixture')throw new Error('Missing authenticated server adapter header');
   if(process.env.PARLAY_E2E_FANDUEL_FAIL==='1')return Response.json({error:{code:'QUOTA_EXCEEDED',message:'sensitive-provider-message-not-for-display',retry_after_seconds:3600}},{status:429});
   const observed=new Date(Date.now()-300000).toISOString(),meta={has_more:false,as_of:observed,observed_at:observed,delay_seconds:300,source_status:'delayed',source_age_seconds:300};
-  const starts_at=day+'T18:00:00.000Z',events=[{id:'fd1',event_name:'Buffalo Bills @ Minnesota Vikings',starts_at},{id:'fd2',event_name:'Los Angeles Rams @ Seattle Seahawks',starts_at}];
+  const starts_at=fixtureKickoff,events=[{id:'fd1',event_name:'Buffalo Bills @ Minnesota Vikings',starts_at},{id:'fd2',event_name:'Los Angeles Rams @ Seattle Seahawks',starts_at}];
   const props=players.map((p,i)=>({id:'fp'+i,event_id:p[5]==='g1'?'fd1':'fd2',starts_at,sport:'football',league:'NFL',player:p[0],team:p[2],stat:({player_pass_yds:'passing_yards',player_rush_yds:'rushing_yards',player_reception_yds:'receiving_yards'})[p[4]],period:'game',market_status:'open',line:50.5,over_american:p[0]==='RB Aggressive'?190:-110,under_american:-110,observed_at:observed}));
   if(process.env.PARLAY_E2E_EXPANDED==='1')props.push(
    {...props[1],id:'alt25',line:'25+',american_odds:-110,over_american:null,under_american:null},
@@ -77,7 +82,7 @@ globalThis.fetch=async(input,init)=>{
  if(url.endsWith('/nfl/injuries')){const body=await response.json();body.timestamp=new Date().toISOString();for(const group of body.injuries)for(const r of group.injuries)r.date=body.timestamp;return Response.json(body);}
  if(url.includes('games.csv')){
   const bytes=Buffer.from(await response.arrayBuffer());let text=gunzipSync(bytes).toString().replaceAll('2026-11-15',day);
-  if(paperKickoff){const time=new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(paperKickoff));text=text.replaceAll(',13:00',','+time);}
+  if(paperKickoff||process.env.PARLAY_E2E_SUNDAY==='1'){const time=new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(fixtureKickoff));text=text.replaceAll(',13:00',','+time);}
   if(process.env.PARLAY_E2E_GAME_MATRIX==='1')for(const [i,date]of matrixDates().entries())text+=`\n2026_${11+i}_BUF_MIN,2026,${11+i},REG,${date},MIN,BUF,,,,13:00`;
   for(let week=1;week<=7;week++)for(const [away,home]of [['BUF','MIN'],['LA','SEA']])text+=`\n2026_${String(week).padStart(2,'0')}_${away}_${home},2026,${week},REG,2026-10-${String(week===7?14:week).padStart(2,'0')},${home},${away},21,20,,13:00`;
 
