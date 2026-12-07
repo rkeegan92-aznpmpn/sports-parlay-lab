@@ -167,3 +167,17 @@ test('a credential-bound Sports Board snapshot can supply FULL research but neve
   assert.throws(()=>cachedPropLine(db,KEY,'FULL','ALL',NOW+1800000),/No PropLine cached/);
  }finally{db.close();}
 });
+
+test('hosted Q1 collection requires explicit confirmation; FULL and automatic collection stay closed',async()=>{
+ const db=new Database(':memory:');db.exec(SCHEMA);const calls:string[]=[];
+ const previous=process.env.PARLAY_CACHE_ONLY;process.env.PARLAY_CACHE_ONLY='1';
+ try{
+  await assert.rejects(refreshPropLine(db,KEY,'Q1','2026_10_BUF_MIN',free,api(calls),NOW),/cache-only/);
+  await assert.rejects(refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),NOW,true),/cache-only/);
+  assert.equal(calls.length,0);
+  await refreshPropLine(db,KEY,'Q1','2026_10_BUF_MIN',free,api(calls),NOW,true);
+  assert.equal(calls.length,2);assert.ok(calls[1].includes('period=q1'));
+  await refreshPropLine(db,KEY,'Q1','2026_10_BUF_MIN',free,api(calls),NOW+1,true);
+  assert.equal(calls.length,2,'confirmed refresh reuses fresh cache');
+ }finally{if(previous===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=previous;db.close();}
+});
