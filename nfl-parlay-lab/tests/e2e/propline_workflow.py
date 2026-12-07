@@ -29,6 +29,7 @@ try:
   assert all(s['ticket'] is None for s in single.value.json()['options']);assert usage()==1
   q.get_by_role('combobox',name='Four-option mode',exact=True).select_option('Q1')
   q.get_by_role('combobox',name='Four-option game',exact=True).select_option('ALL')
+  page.on('dialog',lambda d:d.accept())
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as empty:refresh.click()
   empty_data=empty.value.json();assert usage()==2;assert empty_data['propLineDiagnostics']['status']=='provider-returned-no-events-under-filters';assert all(s['ticket'] is None for s in empty_data['options'])
   diagnostics=q.get_by_role('region',name='PropLine Q1 diagnostics',exact=True);expect(diagnostics).to_contain_text('Raw events: 0')
