@@ -1,9 +1,9 @@
 name: Sports Parlay Lab verification
 on:
   push:
-    branches: [integrate-claude-stage1-stage2]
+    branches: [integrate-claude-stage1-stage2, deploy/android-pwa]
   pull_request:
-    branches: [main]
+    branches: [main, deploy/android-pwa]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,11 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ODDS_API_KEY: ''
+      FANDUEL_API_KEY: ''
+      PROPLINE_API_KEY: ''
+      COLLECTOR_ENABLED: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
