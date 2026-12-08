@@ -103,6 +103,7 @@ test('all sport and platform combinations generate, save, grade and retain paper
       assert.equal(history.wagers[0]?.id,saved.id);
       assert.equal(history.wagers[0]?.status,'win',`${sport} ${book}`);
       assert.equal(history.wagers[0]?.legs.length,4);
+      if(sport==='NFL')assert.deepEqual(db.prepare('SELECT season,week FROM paper_wagers WHERE id=?').get(saved.id),{season:2026,week:13});
     }finally{db.close();}
   }
 });

@@ -125,7 +125,8 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const otherBook=book==='prizepicks'?'underdog':'prizepicks';
     const otherPicks=book==='fanduel'?[]:slatePicks(active?snapshot?.data:null,sport,otherBook,generationTime,resolvePlayer);
     const scopedEvents=new Set(slate.picks.map(pick=>pick.event));
-    const comparison=otherPicks.filter(pick=>scopedEvents.has(pick.event));
+    const comparison=selection.mode==='all'&&!selection.date&&window==='week'
+      ?otherPicks:otherPicks.filter(pick=>scopedEvents.has(pick.event));
     const browse=book==='fanduel'?{}:{
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
       missingMarkets:snapshot?.missingMarkets??[],

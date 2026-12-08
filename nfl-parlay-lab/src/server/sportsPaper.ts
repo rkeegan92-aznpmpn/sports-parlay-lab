@@ -11,6 +11,7 @@ import {readSportsSlateSchedule,selectSportsSlate} from './sportsSlateSchedule.t
 import {ALL_GAMES,type GameSelection,type NflWindow} from '../lib/sports/gameSelection.ts';
 
 type Db = Database.Database;
+const paperGameDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'});
 type SnapshotOption = ReturnType<typeof slateOptions>[number];
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sportsPaperOptionId = (sport: PaperSport, option: SnapshotOption,book:Book='fanduel',mode:EntryMode='standard') =>
@@ -65,7 +66,9 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     now+=Date.now()-started;
     if(legs.some(l=>Date.parse(l.kickoff)<=now || Date.parse(l.observedAt)<now-1_800_000))throw new PaperError('The quote expired before the ticket could be saved.');
     const kickoff=new Date(Math.min(...legs.map(l=>Date.parse(l.kickoff))));
-    const id=recordPaperWager(db,{key:slateKey,season:kickoff.getUTCFullYear(),week:0,date:kickoff.toISOString().slice(0,10)},
+    const nflWeek=sport==='NFL'?/^(\d{4}) Week (\d+)\b/.exec(slate.label??''):null;
+    const date=games.date??paperGameDay.format(kickoff);
+    const id=recordPaperWager(db,{key:slateKey,season:nflWeek?Number(nflWeek[1]):Number(date.slice(0,4)),week:nflWeek?Number(nflWeek[2]):0,date},
       strategy,storageSport,'manual',now,payout,legs,
       {sport,strategy,label,source:'propline',book,mode,...(book==='fanduel'?{decimal:payout}:{baseMultiplier:payout,payoutVersion:DFS_PAYOUT_VERSION}),legs},legs.map(pendingSportsGrade));
     return {id,created:true};
