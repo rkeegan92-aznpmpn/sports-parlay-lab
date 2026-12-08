@@ -6,6 +6,7 @@ import { gradeSportsWagers,isPaperSport } from '@/server/sportsPaperGrades.ts';
 import {saveSportsWager,sportsPaperHistory} from '@/server/sportsPaper.ts';
 import {BOOKS,type Book} from '@/lib/sports/slate.ts';
 import {ENTRY_MODES,acceptsEntryCount} from '@/lib/sports/dfs.ts';
+import {NFL_WINDOWS,parseGameSelection,selectionRequirement} from '@/lib/sports/gameSelection.ts';
 
 export const dynamic='force-dynamic';
 const error=(message:string,status=400)=>NextResponse.json({error:message},{status});
@@ -34,18 +35,20 @@ export async function POST(request:Request) {
       reconcilePaperLedger(db,now);
       return NextResponse.json({...sportsPaperHistory(db,sport,undefined,body.book),grading});
     }
-    if(action!=='save' || Object.keys(body).some(k=>!['sport','action','strategy','count','optionId','book','mode','selection','window'].includes(k)) ||
-        !(window==='week'||window==='sunday'&&sport==='NFL') ||
+    const games=parseGameSelection(body.gameMode??'all',body.gameIds??[],body.date);
+    if(action!=='save' || Object.keys(body).some(k=>!['sport','action','strategy','count','optionId','book','mode','selection','window','gameMode','gameIds','date'].includes(k)) ||
+        !games||selectionRequirement(games)||sport==='NFL'&&games.date||
+        !(window==='week'||sport==='NFL'&&NFL_WINDOWS.includes(window)) ||
         !BOOKS.includes(book)||!ENTRY_MODES.includes(mode)||!acceptsEntryCount(book,mode,count))return error('Choose a current paper option for this book and format.');
     if(selection!==undefined){
       if(book==='fanduel'||strategy!==undefined||optionId!==undefined||!Array.isArray(selection)||selection.length!==count||
         !selection.every(key=>typeof key==='string'&&key.length>0&&key.length<=768)||new Set(selection).size!==count)return error('Invalid projection selection.');
-      return NextResponse.json(saveSportsWager(db,sport,'Custom entry',count,'',Date.now(),book,mode,selection,window));
+      return NextResponse.json(saveSportsWager(db,sport,'Custom entry',count,'',Date.now(),book,mode,selection,window,games));
     }
     if(
         (book==='fanduel'?!PAPER_STRATEGIES.includes(strategy as PaperStrategy):typeof strategy!=='string'||!/^Entry [1-4]$/.test(strategy)) ||
         typeof optionId!=='string' || !/^[a-f0-9]{64}$/.test(optionId))return error('Choose a current paper option for this book and format.');
-    return NextResponse.json(saveSportsWager(db,sport,strategy,count,optionId,Date.now(),book,mode,undefined,window));
+    return NextResponse.json(saveSportsWager(db,sport,strategy,count,optionId,Date.now(),book,mode,undefined,window,games));
   } catch(e) {
     if(e instanceof SyntaxError)return error('Invalid paper request.');
     if(e instanceof PaperError)return error(e.message,409);

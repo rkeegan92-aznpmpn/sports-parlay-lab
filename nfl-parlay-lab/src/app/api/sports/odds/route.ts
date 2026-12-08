@@ -11,7 +11,8 @@ import { sportsPaperOptionId } from '@/server/sportsPaper.ts';
 import {acceptsEntryCount,ENTRY_MODES,type EntryMode} from '@/lib/sports/dfs.ts';
 import {sportsScheduleStatus} from '@/server/sportsScheduleStatus.ts';
 import {nbaProjectionResolver,prepareNbaProjectionRosters} from '@/server/nbaProjectionRosters.ts';
-import {prepareSportsSlateSchedule,readSportsSlateSchedule,scopeSportsSlate} from '@/server/sportsSlateSchedule.ts';
+import {prepareSportsSlateSchedule,readSportsSlateSchedule,selectSportsSlate} from '@/server/sportsSlateSchedule.ts';
+import {NFL_WINDOWS,parseGameSelection,type NflWindow} from '@/lib/sports/gameSelection.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -64,10 +65,11 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
   const params = request.nextUrl.searchParams;
   const sport = params.get('sport')?.toUpperCase() as FeedSport;
   const book = (params.get('book') ?? 'fanduel') as Book;
-  const window=params.get('window')??'week';
+  const window=(params.get('window')??'week') as NflWindow;
+  const selection=parseGameSelection(params.get('gameMode')??'all',params.getAll('game'),params.get('date')??undefined);
   const count = Number(params.get('count') ?? '6');
   const mode=(params.get('mode')??'standard') as EntryMode;
-  if (!(window==='week'||window==='sunday'&&sport==='NFL') || !Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
+  if (!selection||sport==='NFL'&&selection.date||!(window==='week'||sport==='NFL'&&NFL_WINDOWS.includes(window)) || !Object.hasOwn(SPORT_FEEDS, sport) || !BOOKS.includes(book) || !ENTRY_MODES.includes(mode) || !acceptsEntryCount(book,mode,count)) {
     return NextResponse.json({ error: 'Choose a supported sport, book, entry format and pick count.' }, { status: 400 });
   }
   if(!refreshRequested&&sport!=='NFL'&&params.get('schedule')==='1'){
@@ -101,13 +103,13 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     const active=snapshotIsFresh();
     const now=Date.now();
     const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(getDb(),now):undefined;
-    const picks = slatePicks(active?snapshot?.data:null, sport, book,now,resolvePlayer);
+    const diagnostics={staleQuotes:0,missingPlayers:0,unverifiedPlayers:0};
+    const picks = slatePicks(active?snapshot?.data:null, sport, book,now,resolvePlayer,diagnostics);
     if(picks.length)await prepareSportsSlateSchedule(getDb(),sport);
     const generationTime=Date.now();
     const currentPicks=picks.filter(pick=>Date.parse(pick.kickoff)>generationTime&&Date.parse(pick.observedAt)>=generationTime-TTL_MS);
     const schedule=readSportsSlateSchedule(getDb(),sport,generationTime);
-    const sundayAt=window==='sunday'?generationTime:undefined;
-    const slate=scopeSportsSlate(currentPicks,sport,schedule,sundayAt);
+    const slate=selectSportsSlate(currentPicks,sport,schedule,generationTime,window,selection);
     const legacy=!snapshot&&sport==='NFL'&&book==='fanduel'&&key?archivedFullPropLine(getDb(),key):null;
     const archived=legacy?{
       fetchedAt:new Date(legacy.at).toISOString(),
@@ -122,7 +124,9 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
     }:null;
     const otherBook=book==='prizepicks'?'underdog':'prizepicks';
     const otherPicks=book==='fanduel'?[]:slatePicks(active?snapshot?.data:null,sport,otherBook,generationTime,resolvePlayer);
-    const comparison=window==='sunday'?scopeSportsSlate(otherPicks,sport,schedule,sundayAt).picks:otherPicks;
+    const scopedEvents=new Set(slate.picks.map(pick=>pick.event));
+    const comparison=selection.mode==='all'&&!selection.date&&window==='week'
+      ?otherPicks:otherPicks.filter(pick=>scopedEvents.has(pick.event));
     const browse=book==='fanduel'?{}:{
       coverage:!active||!picks.length?'unverified':full||status==='updated'?'expanded snapshot':'legacy snapshot',
       missingMarkets:snapshot?.missingMarkets??[],
@@ -147,7 +151,8 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       legacyCooldownAudit:key?legacyPropLineAudit(getDb(),key):null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
       archive:archived,cacheOnly:oddsCacheOnly(),manualRefreshEnabled:!!key,keyConfigured:!!key,
-      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, researchOnly, options: options.map(option=>({
+      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, games:slate.games, dates:slate.dates, diagnostics,
+      selectionReason:slate.reason, researchOnly, options: options.map(option=>({
         ...option,
         ...(option.missing&&{missing:slate.reason??(slate.label?`${option.missing} Only selections from ${slate.label} are eligible for this batch.`:option.missing)}),
         ...(isPaperSport(sport) && (option.theoreticalDecimal!==null||option.baseMultiplier!==null) ? {paperOptionId:sportsPaperOptionId(sport,option,book,mode)} : {}),
