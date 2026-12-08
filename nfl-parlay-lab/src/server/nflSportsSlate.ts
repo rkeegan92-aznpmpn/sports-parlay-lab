@@ -14,6 +14,7 @@ let retryAt=0;
 export function scopeNflSportsSlate(picks:Pick[],schedule:Schedule){
   const indexes=new Map<string,Map<string,Set<string>>>();
   for(const row of schedule){
+    if(row.home_score?.trim()&&row.away_score?.trim())continue;
     if(!/^\d{4}$/.test(row.season)||!/^\d+$/.test(row.week)||!row.home_team||!row.away_team)continue;
     const day=indexes.get(row.gameday)??new Map<string,Set<string>>();
     const matchup=[canonicalTeam(row.home_team),canonicalTeam(row.away_team)].sort().join(':');

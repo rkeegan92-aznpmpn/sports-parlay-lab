@@ -55,6 +55,58 @@ test('synthetic cached boards generate and save every supported pick count for a
   }
 });
 
+test('all sport and platform combinations generate, save, grade and retain paper history from fixtures',async()=>{
+  for(const sport of ['NFL','NBA','MLB','MMA'] as const)for(const book of ['fanduel','prizepicks','underdog'] as const){
+    const db=new Database(':memory:');
+    try{
+      db.exec(SCHEMA);
+      const {data}=fixture(db,sport);
+      const board=data.slice(0,4);
+      const put=db.prepare('INSERT OR REPLACE INTO cache VALUES (?,?,?)');
+      const market=sport==='MLB'?'pitcher_strikeouts':sport==='NBA'?'player_points':sport==='NFL'?'player_pass_yds':'player_significant_strikes';
+      const stat=sport==='MLB'?'strikeouts':sport==='NBA'?'points':sport==='NFL'?'passing_yards':'significant_strikes';
+      if(book!=='fanduel'){
+        board.forEach((event,i)=>{
+          if(sport==='NBA'){
+            event.home_team=['Atlanta Hawks','Boston Celtics','Dallas Mavericks','Chicago Bulls'][i];
+            event.away_team='Brooklyn Nets';
+            put.run(`nba-roster:v1:2026:${[2737,2738,2742,2741][i]}`,JSON.stringify([{name:`player${i}`,id:`nba:${i+1}`}]),now);
+            put.run('nba-roster:v1:2026:2751','[]',now);
+          }
+          event.bookmakers=[{key:book,markets:[{key:market,last_update:new Date(now-1000).toISOString(),
+            outcomes:[{name:'Over',description:sport==='MMA'?event.home_team:`Player ${i}`,point:2,
+              player_id:sport==='NBA'?`nba:${i+1}`:`player:${i}`,price:-110,
+              player_team:sport==='NFL'&&i%2?event.away_team:event.home_team,dfs_odds_type:'standard',payout_multiplier:1} as typeof event.bookmakers[0]['markets'][0]['outcomes'][0]]}]}];
+        });
+      }
+      put.run(`sports-slate:${book==='fanduel'?'v1':'dfs-v1'}:${sport}`,JSON.stringify({data:board,fetchedAt:new Date(now).toISOString()}),now);
+      const resolve=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(db,now):undefined;
+      const picks=slatePicks(board,sport,book,now,resolve);
+      const option=slateOptions(picks,sport,book,4)[0];
+      assert.equal(option.legs.length,4,`${sport} ${book}`);
+      const id=sportsPaperOptionId(sport,option,book);
+      const selected={mode:'multiple' as const,ids:board.map(game=>game.id)};
+      assert.throws(()=>saveSportsWager(db,sport,option.label,4,id,now,book,'standard',undefined,'week',
+        {...selected,ids:[...selected.ids.slice(0,-1),'unavailable']}),/outside the verified slate/);
+      const saved=saveSportsWager(db,sport,option.label,4,id,now,book,'standard',undefined,'week',selected);
+      assert.ok(saved.created);
+      const finalAt=now+5*3600_000;
+      for(const leg of option.legs){
+        const event=board.find(row=>row.id===leg.event)!;
+        const stats=sport==='MMA'&&book==='fanduel'?[{stat_type:'fight_winner',player_name:event.home_team,stat_value:1}]
+          :[{stat_type:sport==='MLB'&&book==='fanduel'?'hits':stat,player_name:leg.player,player_id:leg.playerId,stat_value:4}];
+        put.run(`sports-paper-stats:v1:${sport}:${event.id}`,JSON.stringify({...event,status:'final',stats}),finalAt);
+      }
+      await gradeSportsWagers(db,async()=>{throw new Error('Fixture grade attempted network');},finalAt,undefined,sport,book);
+      reconcilePaperLedger(db,finalAt);
+      const history=sportsPaperHistory(db,sport,undefined,book);
+      assert.equal(history.wagers[0]?.id,saved.id);
+      assert.equal(history.wagers[0]?.status,'win',`${sport} ${book}`);
+      assert.equal(history.wagers[0]?.legs.length,4);
+    }finally{db.close();}
+  }
+});
+
 test('an overlapping MMA ticket can be saved once and an identical retry never debits twice',()=>{
   const db=new Database(':memory:');
   try{

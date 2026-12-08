@@ -174,6 +174,16 @@ try:
         for sport in markets:
             open_sport(page, sport)
             history = page.get_by_role('region', name=f'{sport} paper history')
+            if sport == 'NFL':
+                page.get_by_label('Picks', exact=True).select_option('4')
+                selector = page.get_by_label('Game selection', exact=True)
+                selector.select_option('one')
+                expect(page.locator('#generate-ticket-reason')).to_contain_text('exactly one upcoming game')
+                games = page.get_by_role('group', name='Upcoming matchups').get_by_role('checkbox')
+                games.first.check()
+                expect(games.nth(1)).to_be_disabled()
+                expect(page.get_by_role('button', name='Generate Ticket', exact=True)).to_be_disabled()
+                selector.select_option('all')
             for book, count, card in [('FanDuel', 4, 'Safer'), ('PrizePicks', 2, 'Entry 1'), ('Underdog', 3, 'Entry 1')]:
                 page.get_by_label('Book', exact=True).select_option(label=book)
                 page.get_by_label('Picks', exact=True).select_option(str(count))

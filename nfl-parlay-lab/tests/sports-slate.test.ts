@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { BOOKS, SPORT_FEEDS, slateOptions, slatePicks, type Pick, type FeedSport } from '../src/lib/sports/slate.ts';
 import {entryLimits} from '../src/lib/sports/dfs.ts';
 import {scopeNflSportsSlate} from '../src/server/nflSportsSlate.ts';
-import {scopeSportsSlate} from '../src/server/sportsSlateSchedule.ts';
+import {scopeSportsSlate,selectSportsSlate} from '../src/server/sportsSlateSchedule.ts';
+import {parseGameSelection} from '../src/lib/sports/gameSelection.ts';
 import {parseUfcCard,parseUfcCardLinks,ufcBoutKey} from '../src/server/ufcSportsCards.ts';
 
 const now = Date.parse('2026-12-01T18:00:00Z');
@@ -20,6 +21,49 @@ function fixture(sport: FeedSport) {
     }] })),
   }));
 }
+
+test('explicit selection validates counts, rejects duplicate IDs and never relaxes platform limits',()=>{
+  const picks=slatePicks(fixture('NBA').slice(0,4),'NBA','fanduel',now);
+  assert.equal(parseGameSelection('one',[picks[0].event,picks[1].event],undefined),null);
+  assert.equal(parseGameSelection('two',['same','same'],undefined),null);
+  assert.equal(parseGameSelection('all',[],'2026-02-30'),null);
+  const empty=selectSportsSlate(picks,'NBA',{},now,'week',{mode:'one',ids:[]});
+  assert.match(empty.reason??'',/exactly one/);
+  assert.equal(empty.games.length,4);
+  const one=selectSportsSlate(picks,'NBA',{},now,'week',{mode:'one',ids:[picks[0].event]});
+  const oneGameProps=Array.from({length:8},(_,i)=>({...one.picks[0],key:String(i),player:`Player ${i}`,playerId:null}));
+  assert.ok(slateOptions(oneGameProps,'NBA','fanduel',4).every(option=>!option.legs.length));
+  const two=selectSportsSlate(picks,'NBA',{},now,'week',{mode:'two',ids:picks.slice(0,2).map(p=>p.event)});
+  assert.deepEqual(two.picks,picks.slice(0,2));
+  const multiple=selectSportsSlate(picks,'NBA',{},now,'week',{mode:'multiple',ids:picks.slice(1).map(p=>p.event)});
+  assert.deepEqual(multiple.picks,picks.slice(1));
+  assert.equal(selectSportsSlate(picks,'NBA',{},now,'week',{mode:'one',ids:['not-on-this-slate']}).picks.length,0);
+});
+
+test('NFL night and Sunday filters remain within verified weeks and exclude final games',()=>{
+  const payload=fixture('NFL').slice(0,4);
+  ['2026-12-04T01:15:00Z','2026-12-06T21:00:00Z','2026-12-08T01:15:00Z','2026-12-09T01:15:00Z']
+    .forEach((kickoff,index)=>Object.assign(payload[index],{commence_time:kickoff,home_team:'Chicago Bears',away_team:'Seattle Seahawks'}));
+  Object.assign(payload[3],{status:'final'});
+  const picks=slatePicks(payload,'NFL','fanduel',now);
+  const nfl=['2026-12-03','2026-12-06','2026-12-07'].map(gameday=>({season:'2026',week:'13',gameday,home_team:'CHI',away_team:'SEA'}));
+  for(const [i,window] of (['thursday','sunday','monday'] as const).entries()){
+    const scoped=selectSportsSlate(picks,'NFL',{nfl},now,window);
+    assert.deepEqual(scoped.picks,[picks[i]]);
+    assert.match(scoped.label??'',/2026 Week 13/);
+  }
+  assert.equal(picks.length,3);
+});
+
+test('NBA and MLB can select a later Eastern game date without including the default day',()=>{
+  for(const sport of ['NBA','MLB'] as const){
+    const picks=slatePicks(fixture(sport).slice(0,2),sport,'fanduel',now);
+    picks[1].kickoff='2026-12-03T01:00:00Z';
+    const slate=selectSportsSlate(picks,sport,{},now,'week',{mode:'all',ids:[],date:'2026-12-02'});
+    assert.deepEqual(slate.picks,[picks[1]]);
+    assert.deepEqual(slate.dates,['2026-12-01','2026-12-02']);
+  }
+});
 
 test('all four sports generate disjoint options at every supported count for each book', () => {
   for (const sport of Object.keys(SPORT_FEEDS) as FeedSport[]) for (const book of BOOKS) {

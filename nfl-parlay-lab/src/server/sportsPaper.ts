@@ -7,7 +7,8 @@ import {PaperError,recordPaperWager,paperStakeCents} from './paper.ts';
 import {pendingSportsGrade,snapshotPaperSport,type PaperSport} from './sportsPaperGrades.ts';
 import type {LegGrade} from './savedGrades.ts';
 import {nbaProjectionResolver} from './nbaProjectionRosters.ts';
-import {readSportsSlateSchedule,scopeSportsSlate} from './sportsSlateSchedule.ts';
+import {readSportsSlateSchedule,selectSportsSlate} from './sportsSlateSchedule.ts';
+import {ALL_GAMES,type GameSelection,type NflWindow} from '../lib/sports/gameSelection.ts';
 
 type Db = Database.Database;
 type SnapshotOption = ReturnType<typeof slateOptions>[number];
@@ -16,7 +17,7 @@ export const sportsPaperOptionId = (sport: PaperSport, option: SnapshotOption,bo
   book==='fanduel'?digest([sport,option.label,option.legs.map(l=>[l.key,l.kickoff,'odds' in l ? l.odds : null]).sort()])
     :digest([sport,book,mode,option.label,option.baseMultiplier,option.legs.map(l=>[l.key,l.kickoff,l.team,l.playerId,l.baseDfs]).sort()]);
 
-export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: number,optionId: string,now=Date.now(),book:Book='fanduel',mode:EntryMode='standard',selection?:string[],window:'week'|'sunday'='week') {
+export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: number,optionId: string,now=Date.now(),book:Book='fanduel',mode:EntryMode='standard',selection?:string[],window:NflWindow='week',games:GameSelection=ALL_GAMES) {
   const started=Date.now();
   return db.transaction(()=>{
     const strategy=selection?PAPER_STRATEGIES[0]:book==='fanduel'?PAPER_STRATEGIES.find(value=>value===label):PAPER_STRATEGIES.find((_,i)=>label===`Entry ${i+1}`);
@@ -32,7 +33,7 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     }
     const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(db,now):undefined;
     const board=slatePicks(snapshot?.data,sport,book,now,resolvePlayer);
-    const slate=scopeSportsSlate(board,sport,readSportsSlateSchedule(db,sport,now),window==='sunday'?now:undefined);
+    const slate=selectSportsSlate(board,sport,readSportsSlateSchedule(db,sport,now),now,window,games);
     if(slate.reason)throw new PaperError(slate.reason);
     const picks=slate.picks;
     let option:SnapshotOption|undefined;

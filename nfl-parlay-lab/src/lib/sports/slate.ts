@@ -50,13 +50,16 @@ export function sportsbookMarkets(sport:FeedSport){
 export type NbaPlayerResolver = (player:string, playerId:unknown, home:string, away:string) =>
   {team:string;playerId:string}|undefined;
 
-export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Date.now(), resolveNbaPlayer?:NbaPlayerResolver): Pick[] {
+export type SlateDiagnostics={staleQuotes:number;missingPlayers:number;unverifiedPlayers:number};
+
+export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Date.now(), resolveNbaPlayer?:NbaPlayerResolver,diagnostics?:SlateDiagnostics): Pick[] {
   const markets = new Set(sportsbookMarkets(sport));
   const picks = new Map<string, Pick>();
   const conflicts = new Set<string>();
   for (const value of array(data)) {
     const e = object(value);
-    if ((typeof e.id !== 'number' && typeof e.id !== 'string') || !e.id || e.live === true ||
+    if ((typeof e.id !== 'number' && typeof e.id !== 'string') || !e.id || e.live === true || e.completed===true ||
+        typeof e.status==='string'&&['final','completed','cancelled','canceled','in_progress','postponed'].includes(e.status.toLowerCase()) ||
         typeof e.commence_time !== 'string' || !(Date.parse(e.commence_time) > now) ||
         typeof e.home_team !== 'string' || typeof e.away_team !== 'string') continue;
     const event = String(e.id);
@@ -66,7 +69,10 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
         for (const o of array(m.outcomes).map(object)) {
           if (typeof o.name !== 'string' || o.suspended_at || (book==='fanduel' && (typeof o.price !== 'number' || !Number.isFinite(o.price) || Math.abs(o.price)<100))) continue;
           const timestamp = o.last_seen_at ?? m.last_update ?? b.last_update;
-          if (typeof timestamp !== 'string' || !(Date.parse(timestamp) <= now && Date.parse(timestamp) >= now - 1_800_000)) continue;
+          if (typeof timestamp !== 'string' || !(Date.parse(timestamp) <= now && Date.parse(timestamp) >= now - 1_800_000)){
+            if(diagnostics)diagnostics.staleQuotes++;
+            continue;
+          }
           if((book!=='fanduel'||sport!=='NFL')&&(e.redacted||b.redacted||m.redacted||o.redacted||
             (e.sport_key!=null&&e.sport_key!==SPORT_FEEDS[sport].key&&!(sport==='MMA'&&e.sport_key==='mma_ufc'))||
             !/(Z|[+-]\d\d:\d\d)$/i.test(timestamp)||
@@ -74,7 +80,11 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
           const line = typeof o.point === 'number' && Number.isFinite(o.point) ? o.point : null;
           const player = typeof o.description === 'string' ? o.description.trim() : '';
           const gameMarket = m.key === 'h2h' || m.key === 'total_rounds';
-          if(book!=='fanduel'&&(gameMarket||!identity(player)))continue;
+          if(book!=='fanduel'&&gameMarket)continue;
+          if(!gameMarket&&!identity(player)){
+            if(diagnostics)diagnostics.missingPlayers++;
+            continue;
+          }
           if(book==='prizepicks'&&o.allowed_wager_types!=null&&o.allowed_wager_types!=='under_or_over'&&
             !(o.allowed_wager_types==='over'&&o.name==='Over'))continue;
           if (m.key === 'h2h' ? book !== 'fanduel' || ![e.home_team, e.away_team].includes(o.name)
@@ -85,7 +95,10 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
             : [e.home_team,e.away_team].find(value=>value===o.player_team);
           const rosterPlayer=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
             ?resolveNbaPlayer(player,o.player_id,e.home_team,e.away_team):undefined;
-          if(sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer&&(!rosterPlayer||suppliedTeam&&suppliedTeam!==rosterPlayer.team))continue;
+          if(sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer&&(!rosterPlayer||suppliedTeam&&suppliedTeam!==rosterPlayer.team)){
+            if(diagnostics)diagnostics.unverifiedPlayers++;
+            continue;
+          }
           const team=sport==='NBA'&&book!=='fanduel'&&resolveNbaPlayer
             ?rosterPlayer&&(!suppliedTeam||suppliedTeam===rosterPlayer.team)?rosterPlayer.team:undefined
             :suppliedTeam;
