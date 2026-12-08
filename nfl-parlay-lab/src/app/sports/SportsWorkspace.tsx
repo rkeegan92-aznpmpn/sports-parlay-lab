@@ -221,16 +221,16 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <label>Book <select aria-label="Book" value={book} onChange={e => changeFormat(e.target.value as Book,'standard')}>
             {BOOKS.map(b => <option key={b} value={b}>{bookNames[b]}</option>)}
           </select></label>
-          {selected==='NFL'&&source==='propline'&&<label>NFL schedule <select value={nflWindow} onChange={e=>{setNflWindow(e.target.value as NflWindow);setGameIds([]);}}>
+          {selected==='NFL'&&source==='propline'&&<label>NFL schedule <select aria-label="NFL schedule" value={nflWindow} onChange={e=>{setNflWindow(e.target.value as NflWindow);setGameIds([]);}}>
             <option value="week">Current NFL week</option><option value="sunday">Sunday NFL slate</option>
             <option value="monday">Monday Night Football</option>
             <option value="thursday">Thursday Night Football</option>
           </select></label>}
-          {source==='propline'&&selected!=='NFL'&&<label>{selected==='MMA'?'Event date':'Game date'} <select value={date} onChange={e=>{setDate(e.target.value);setGameIds([]);}}>
+          {source==='propline'&&selected!=='NFL'&&<label>{selected==='MMA'?'Event date':'Game date'} <select aria-label={selected==='MMA'?'Event date':'Game date'} value={date} onChange={e=>{setDate(e.target.value);setGameIds([]);}}>
             <option value="">Earliest available</option>
             {[...new Set([...dates,...(date?[date]:[])])].sort().map(day=><option key={day} value={day}>{day} (ET)</option>)}
           </select></label>}
-          {source==='propline'&&<label>Game selection <select value={gameMode} onChange={e=>{setGameMode(e.target.value as GameMode);setGameIds([]);}}>
+          {source==='propline'&&<label>Game selection <select aria-label="Game selection" value={gameMode} onChange={e=>{setGameMode(e.target.value as GameMode);setGameIds([]);}}>
             <option value="all">All upcoming games on this slate</option>
             <option value="one">One game</option>
             <option value="two">Two games</option>
