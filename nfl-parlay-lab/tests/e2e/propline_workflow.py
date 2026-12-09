@@ -21,6 +21,7 @@ try:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='Four-option multi-provider research',exact=True);refresh=q.get_by_role('button',name='Refresh only propline',exact=True)
   expect(refresh).to_be_enabled();assert usage()==0;q.get_by_role('checkbox').check()
+  page.on('dialog',lambda d:d.accept())
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as full:refresh.click()
   body=full.value.json();assert full.value.ok,body;assert len([s for s in body['options'] if s['ticket']])==4,body;assert usage()==1;assert all(x['provider']=='propline' and x['period']=='FULL' for x in body['quotes']);expect(q).to_contain_text('999 remaining / 1000 daily')
   q.get_by_role('button',name='Save Safer ticket',exact=True).click();expect(q.get_by_role('status')).to_contain_text('Safer saved');saved=page.request.get(base+'/api/saved').json();assert len(saved)==1 and saved[0]['purpose']=='test-research';archive=saved[0]['legs_json'];assert all(l['quoteEvidence']['provider']=='propline' for l in json.loads(archive))
@@ -29,7 +30,6 @@ try:
   assert all(s['ticket'] is None for s in single.value.json()['options']);assert usage()==1
   q.get_by_role('combobox',name='Four-option mode',exact=True).select_option('Q1')
   q.get_by_role('combobox',name='Four-option game',exact=True).select_option('ALL')
-  page.on('dialog',lambda d:d.accept())
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as empty:refresh.click()
   empty_data=empty.value.json();assert usage()==2;assert empty_data['propLineDiagnostics']['status']=='provider-returned-no-events-under-filters';assert all(s['ticket'] is None for s in empty_data['options'])
   diagnostics=q.get_by_role('region',name='PropLine Q1 diagnostics',exact=True);expect(diagnostics).to_contain_text('Raw events: 0')

@@ -128,7 +128,7 @@ export function archivedFullPropLine(db:Db,key:string){
  return snapshot?.period==='FULL'&&Number.isFinite(snapshot.at)&&Array.isArray(snapshot.events)&&snapshot.rows?snapshot:null;
 }
 const inFlight=new WeakMap<Db,Map<string,Promise<PropLineSnapshot>>>();
-export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free:typeof fetch=fetch,request:typeof fetch=fetch,now=Date.now(),confirmedManualQ1=false):Promise<PropLineSnapshot>{
+export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free:typeof fetch=fetch,request:typeof fetch=fetch,now=Date.now(),confirmedManualPropLine=false):Promise<PropLineSnapshot>{
  if(!key.trim())throw new PropLineError('PROPLINE_API_KEY is not configured in the server environment.',401);
  const pause=read<{until:number;status:number;code?:string}>(db,pauseKey(key));if(pause&&pause.until>now)throw new PropLineError('PropLine requests paused until '+new Date(pause.until).toISOString()+'. No request made.',pause.status,pause.code,pause.until);
  try{const old=cachedPropLine(db,key,p,game,now);if(old.at<=now&&now-old.at<300000){
@@ -138,13 +138,13 @@ export async function refreshPropLine(db:Db,key:string,p:Period,game:string,free
   }
   if(usable)return old;
  }}catch{/* Explicit request may recover an expired/failed cache; pause already enforced. */}
- if(oddsCacheOnly()&&!(p==='Q1'&&confirmedManualQ1===true))throw new PropLineError('Provider refresh is disabled in cache-only mode. A confirmed manual Q1 action is required.',503);
+ if(oddsCacheOnly()&&!(confirmedManualPropLine===true))throw new PropLineError('Provider refresh is disabled in cache-only mode. A confirmed manual PropLine action is required.',503);
  let pending=inFlight.get(db);if(!pending){pending=new Map();inFlight.set(db,pending);}const name=cacheKey(key,p,game);if(pending.has(name))return pending.get(name)!;
  let attempted=false,calls=0;
  const get=async(path:string,params:Record<string,string>)=>{
   if(++calls>2)throw new PropLineError('PropLine two-request safety budget reached; no retry.',503);
   const url=new URL(PROPLINE_BASE+path);url.search=new URLSearchParams(params).toString();attempted=true;let r:Response;
-  try{r=await meteredFetch(db,'propline',key,request,()=>now,p==='Q1'&&confirmedManualQ1===true)(url.toString(),{headers:{'X-API-Key':key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new PropLineError('PropLine request failed or timed out. No replacement prices created.',503);}
+  try{r=await meteredFetch(db,'propline',key,request,()=>now,confirmedManualPropLine===true)(url.toString(),{headers:{'X-API-Key':key},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new PropLineError('PropLine request failed or timed out. No replacement prices created.',503);}
   const local=r.headers.get('x-parlay-quota-block');
   if(local&&['disabled','daily-limit','cooldown'].includes(local)){
    const retryAt=local==='disabled'?null:retryAfterTime(r.headers.get('retry-after'),now);
