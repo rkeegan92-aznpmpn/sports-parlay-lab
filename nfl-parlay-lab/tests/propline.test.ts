@@ -168,12 +168,12 @@ test('a credential-bound Sports Board snapshot can supply FULL research but neve
  }finally{db.close();}
 });
 
-test('hosted Q1 collection requires explicit confirmation; FULL and automatic collection stay closed',async()=>{
+test('hosted FULL and Q1 collection require explicit confirmation',async()=>{
  const db=new Database(':memory:');db.exec(SCHEMA);const calls:string[]=[];
  const previous=process.env.PARLAY_CACHE_ONLY;process.env.PARLAY_CACHE_ONLY='1';
  try{
   await assert.rejects(refreshPropLine(db,KEY,'Q1','2026_10_BUF_MIN',free,api(calls),NOW),/cache-only/);
-  await assert.rejects(refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),NOW,true),/cache-only/);
+  await assert.rejects(refreshPropLine(db,KEY,'FULL','ALL',free,api(calls),NOW),/cache-only/);
   assert.equal(calls.length,0);
   await refreshPropLine(db,KEY,'Q1','2026_10_BUF_MIN',free,api(calls),NOW,true);
   assert.equal(calls.length,2);assert.ok(calls[1].includes('period=q1'));
