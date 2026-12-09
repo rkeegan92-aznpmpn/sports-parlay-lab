@@ -126,7 +126,7 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
 }
 
 // Find a complete ticket when a player can fill slots in multiple events.
-function sportsbookLegs(ranked: Pick[], count: number, participant: (pick: Pick) => string) {
+function sportsbookLegs(ranked: Pick[], count: number, participant: (pick: Pick) => string, eventLimit: number) {
   const groups = new Map<string, Pick[]>();
   for (const pick of ranked) {
     const key = participant(pick);
@@ -139,7 +139,7 @@ function sportsbookLegs(ranked: Pick[], count: number, participant: (pick: Pick)
     for (const pick of groups.get(key)!) {
       if (seen.has(pick.event)) continue;
       const event = slots.get(pick.event) ?? [];
-      if (event.length < 3) {
+      if (event.length < eventLimit) {
         event.push({key, pick});
         slots.set(pick.event, event);
         return true;
@@ -194,9 +194,11 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
     if (first !== second) aliases.set(second, first);
   }
   const identities=(pick:Pick)=>(people.get(pick.key)??[]).map(canonical);
+  const nflSingleGame = sport==='NFL' && book==='fanduel' && new Set(picks.map(pick=>pick.event)).size===1;
+  const eventLimit = nflSingleGame ? count : 3;
   const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>identities(leg).some(person=>identities(pick).includes(person)))&&
     (!pick.player&&pick.market==='h2h'? !legs.some(leg=>leg.event===pick.event&&leg.market==='h2h'):true)&&
-    (nbaResearch||legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:3))&&
+    (nbaResearch||legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:eventLimit))&&
     (book==='fanduel'||(nbaResearch||canAddProjection(legs,pick))&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
   function allocatePair(ranked:Pick[][]){
     const paired:Pick[][]=[[],[]];
@@ -237,7 +239,7 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
   return PAPER_STRATEGIES.map((label, index) => {
     const pool = rank([...available.values()], index);
     const legs: Pick[] = sport === 'NFL' && book === 'fanduel'
-      ? sportsbookLegs(pool, count, pick => identities(pick)[0] ?? pick.key)
+      ? sportsbookLegs(pool, count, pick => identities(pick)[0] ?? pick.key, eventLimit)
       : hasPair && index < 2 ? paired[index] : [];
 
     if(!legs.length)for(const pick of pool){
