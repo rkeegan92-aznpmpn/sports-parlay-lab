@@ -31,13 +31,14 @@ export function pendingSportsGrade(leg: Pick): LegGrade {
 
 export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean): LegGrade {
   const pending = pendingSportsGrade(leg);
+  if (body == null) return {...pending, reason:'final-result-unavailable'};
   const result = object(body);
   if (String(result.id) !== leg.event || result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key) ||
       name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away) ||
-      typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return pending;
+      typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return {...pending,reason:'result-event-identity-mismatch'};
   const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff};
   if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
-  if (result.status !== 'final') return pending;
+  if (result.status !== 'final') return {...pending,reason:'event-not-final'};
   if(book==='underdog'&&sport==='MLB'&&leg.market.startsWith('batter_')){
     if(started===undefined)return {...pending,reason:'starting-lineup-unverified'};
     if(!started)return {...pending,...proof,status:'void',reason:'verified-batter-did-not-start'};
@@ -79,7 +80,7 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
       return {...pending, ...proof, status:'void', reason:'verified-zero-minutes'};
     }
   }
-  if (actual === null) return pending;
+  if (actual === null) return {...pending,reason:'final-stat-unavailable-or-unverified'};
   if (leg.market !== 'h2h' && contractPush(actual,leg.side,leg.line)) return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
   const hit = leg.market === 'h2h' ? actual === 1 : contractHit(actual,leg.side,leg.line);
   return {...pending,...proof,status:'settled',actual,hit:hit?1:0,reason:'verified-final-result'};
@@ -176,7 +177,8 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
     const grades: LegGrade[] = [];
     for (const [index,leg] of legs.entries()) {
       if (!(Date.parse(leg.kickoff) < now) || !/^\d+$/.test(leg.event)) {
-        grades.push(previous[index] ?? pendingSportsGrade(leg));
+        const prior=previous[index];
+        grades.push(prior && prior.status!=='pending' ? prior : {...pendingSportsGrade(leg),reason:Date.parse(leg.kickoff)>=now?'awaiting-kickoff':'unsupported-or-invalid-event-id'});
         continue;
       }
       const cacheKey = `sports-paper-stats:v1:${sport}:${leg.event}`;
@@ -199,7 +201,8 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             result = cached ? JSON.parse(cached.value) : null;
             providerErrors.add('PropLine box scores unavailable. Verified prior paper grades were retained.');
           }
-        } else if (!key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
+        } else if (oddsCacheOnly() && !cached) providerErrors.add('Sports paper grading is cache-only and no cached result exists. No metered request was made.');
+        else if (!key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
         results.set(cacheKey,result);
       }
       const result=results.get(cacheKey);
