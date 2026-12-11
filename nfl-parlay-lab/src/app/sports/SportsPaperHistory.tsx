@@ -10,6 +10,20 @@ type History=ReturnType<typeof sportsPaperHistory>;
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const bookNames={fanduel:'FanDuel',prizepicks:'PrizePicks',underdog:'Underdog'};
 
+const pendingReasons:Record<string,string>={
+  'awaiting-final-result':'Waiting for a verified final result.',
+  'awaiting-kickoff':'Game has not started.',
+  'event-not-final':'Game is not final yet.',
+  'final-result-unavailable':'No verified final result is available.',
+  'result-event-identity-mismatch':'Result did not match the saved game.',
+  'final-stat-unavailable-or-unverified':'Final player statistic is missing or unverified.',
+  'free-result-event-unverified':'Public result could not be matched to the saved game.',
+  'free-player-stat-unverified':'Public player statistic could not be verified.',
+  'starting-lineup-unverified':'Starting lineup could not be verified.',
+  'unsupported-or-invalid-event-id':'Saved event identifier is unsupported or invalid.',
+};
+const resultSources:Record<string,string>={propline:'PropLine',nflverse:'nflverse',espn:'ESPN'};
+
 export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:Book;version:number}){
   const [history,setHistory]=useState<History|null>(null);
   const [status,setStatus]=useState('');
@@ -67,7 +81,18 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
       <ul className="list-disc pl-5">{wager.legs.map((pick,i)=>{
         const grade=wager.grades[i];
         const outcome=grade?.status==='settled'?(grade.hit?'Win':'Loss'):paperLabel(grade?.status??'pending');
-        return <li key={pick.key}>{pick.player||pick.matchup} · {pick.market.replaceAll('_',' ')} · {pick.side}{pick.line!==null&&` ${pick.line}`} · {outcome}</li>;
+        return <li key={pick.key}>
+          {pick.player||pick.matchup} · {pick.market.replaceAll('_',' ')} · {pick.side}{pick.line!==null&&` ${pick.line}`} · {outcome}
+          <div className="text-sm text-slate-400">
+            {pick.matchup} · <time dateTime={pick.kickoff}>{new Date(pick.kickoff).toLocaleString()}</time>
+            {(!grade||grade.status==='pending')&&<div>{pendingReasons[grade?.reason??'']??'Waiting for verified result evidence.'}</div>}
+            {grade&&grade.status!=='pending'&&<div>
+              {grade.actual!=null&&pick.market!=='h2h'&&`Actual: ${grade.actual} · `}
+              {grade.status==='void'?'Voided': 'Verified result'}
+              {grade.resultSource&&` · ${resultSources[grade.resultSource]??grade.resultSource}`}
+            </div>}
+          </div>
+        </li>;
       })}</ul>
     </article>)}
     {history?.nextBefore&&<button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('more')}>Show older paper tickets</button>}
