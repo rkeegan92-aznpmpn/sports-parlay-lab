@@ -43,7 +43,7 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
       const legs:Pick[]=[];
       for(const key of [...selection].sort()){
         const pick=byKey.get(key);
-        if(!pick||!canAddProjection(legs,pick))throw new PaperError('Choose current eligible projections from different events and players.');
+        if(!pick||!canAddProjection(legs,pick))throw new PaperError('Choose current eligible projections from distinct players.');
         legs.push(pick);
       }
       if(legs.length!==count||!hasDifferentTeams(legs))throw new PaperError('Choose the required number of picks across at least two teams.');
@@ -70,7 +70,7 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     const date=games.date??paperGameDay.format(kickoff);
     const id=recordPaperWager(db,{key:slateKey,season:nflWeek?Number(nflWeek[1]):Number(date.slice(0,4)),week:nflWeek?Number(nflWeek[2]):0,date},
       strategy,storageSport,'manual',now,payout,legs,
-      {sport,strategy,label,source:'propline',book,mode,...(book==='fanduel'?{decimal:payout}:{baseMultiplier:payout,payoutVersion:DFS_PAYOUT_VERSION}),legs},legs.map(pendingSportsGrade));
+      {sport,strategy,label,source:'propline',book,mode,...(book==='fanduel'?{decimal:payout}:{baseMultiplier:payout,payoutVersion:DFS_PAYOUT_VERSION,simulatedSameGame:new Set(legs.map(l=>l.event)).size<legs.length}),legs},legs.map(pendingSportsGrade));
     return {id,created:true};
   }).immediate();
 }

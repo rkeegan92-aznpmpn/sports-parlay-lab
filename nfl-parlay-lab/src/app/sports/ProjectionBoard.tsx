@@ -27,7 +27,7 @@ export function ProjectionBoard({book,mode,count,projections,coverage,missingMar
   return <section className="space-y-3 rounded border p-3" aria-label="Player projections">
     <h3 className="font-semibold">Player projections</h3>
     <p>{names[book]} coverage: {coverage}. {projections.filter(p=>p.book===book).length} current projection sides.</p>
-    <p><a href={rules.url} className="underline">Published payout rules</a> ({rules.date}, paper schedule v{DFS_PAYOUT_VERSION}). Paper entries require different players and events across at least two teams.</p>
+    <p><a href={rules.url} className="underline">Published payout rules</a> ({rules.date}, paper schedule v{DFS_PAYOUT_VERSION}). Paper entries require different players across at least two teams. Same-game entries use simulated base payouts only; actual platform multipliers may differ.</p>
     <details>
       <summary>Market coverage</summary>
       {missingMarkets.length>0&&<p>Markets absent from the provider response: {missingMarkets.join(', ')}.</p>}
@@ -42,7 +42,7 @@ export function ProjectionBoard({book,mode,count,projections,coverage,missingMar
       <label><input type="checkbox" checked={compare} onChange={e=>{setCompare(e.target.checked);setPage(0);}}/> Compare both platforms</label>
     </div>
     <div className="space-y-1">
-      <p>{legs.length} of {count} selected · {dfsMultiplier(book,mode,count)}× base return with all picks correct</p>
+      <p>{legs.length} of {count} selected · {dfsMultiplier(book,mode,count)}× simulated base return with all picks correct</p>
       {legs.map(pick=><button key={pick.key} type="button" className="mr-2 rounded border px-2 py-1"
         onClick={()=>setSelected(values=>values.filter(key=>key!==pick.key))}>
         Remove {pick.player} {pick.side==='Over'?'Higher':'Lower'} {pick.line} {pick.market.replaceAll('_',' ')}
