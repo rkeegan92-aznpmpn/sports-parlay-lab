@@ -8,6 +8,8 @@ import {DFS_PAYOUT_VERSION,acceptsEntryCount,dfsMultiplier,type EntryMode} from 
 import type { LegGrade } from './savedGrades.ts';
 import { PROPLINE_BASE } from './propline.ts';
 import {projectionStats} from '../lib/sports/projectionMarkets.ts';
+import {loadSchedule,loadFinalStats,scheduledKickoff,statOf,supportsStatMarket,type StatGame} from '../lib/providers/stats.ts';
+import {TEAM_ABBR,currentSeason} from '../lib/service.ts';
 
 export type PaperSport = FeedSport;
 export const isPaperSport = (value: unknown): value is PaperSport => typeof value === 'string' && Object.hasOwn(SPORT_FEEDS,value);
@@ -94,9 +96,9 @@ export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: numbe
     if (!grade || grade.rulesVersion !== rulesVersion || grade.player !== expected.player || grade.market !== leg.market ||
         grade.side !== leg.side || grade.line !== leg.line) return false;
     if (grade.status === 'pending') return true;
-    if (grade.resultSource !== 'propline' || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
+    if (!(grade.resultSource === 'propline' || grade.resultSource === 'nflverse' && leg.sportKey === SPORT_FEEDS.NFL.key) || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
     if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes','verified-batter-did-not-start'].includes(grade.reason ?? '');
-    if (!number(grade.actual) && !(book!=='fanduel'&&leg.sportKey===SPORT_FEEDS.NFL.key&&signedProjection(leg.market)&&
+    if (!number(grade.actual) && !(leg.sportKey===SPORT_FEEDS.NFL.key&&signedProjection(leg.market)&&
       typeof grade.actual==='number'&&Number.isFinite(grade.actual))) return false;
     if (grade.status === 'push') return leg.market !== 'h2h' && contractPush(grade.actual,leg.side,leg.line);
     if (grade.status !== 'settled') return false;
@@ -163,6 +165,45 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;
     }[];
   const results = new Map<string, unknown>();
+  let freeSchedule:Promise<Record<string,string>[]>|undefined;
+  const freeStats=new Map<number,Promise<StatGame[]>>();
+  const canonical=(team:string)=>({LAR:'LA',JAC:'JAX',WSH:'WAS'} as Record<string,string>)[team]??team;
+  async function freeNflGrade(leg:Pick):Promise<LegGrade>{
+    const pending=pendingSportsGrade(leg);
+    const home=TEAM_ABBR[leg.home],away=TEAM_ABBR[leg.away];
+    if(!home||!away||home===away)return pending;
+    const season=currentSeason(new Date(leg.kickoff));
+    try {
+      const schedule=await (freeSchedule??=loadSchedule(f));
+      const matches=schedule.filter(row=>row.game_type==='REG'&&Number(row.season)===season&&
+        canonical(row.home_team)===canonical(home)&&canonical(row.away_team)===canonical(away)&&
+        scheduledKickoff(row)===Date.parse(leg.kickoff));
+      if(matches.length!==1)return {...pending,reason:'free-result-event-unverified'};
+      const game=matches[0];
+      if(!game.game_id||!game.home_score?.trim()||!game.away_score?.trim()||
+        !Number.isFinite(Number(game.home_score))||!Number.isFinite(Number(game.away_score)))return {...pending,reason:'event-not-final'};
+      let actual:number;
+      if(leg.market==='h2h'){
+        if(![leg.home,leg.away].includes(leg.side)||Number(game.home_score)===Number(game.away_score))return pending;
+        actual=Number(leg.side===(Number(game.home_score)>Number(game.away_score)?leg.home:leg.away));
+      }else{
+        if(!freeStats.has(season))freeStats.set(season,loadFinalStats(season,schedule,f));
+        const team=leg.team?TEAM_ABBR[leg.team]:undefined;
+        if(leg.team&&!team)return pending;
+        const players=(await freeStats.get(season)!).filter(row=>row.completed&&row.gameId===game.game_id&&row.playerId&&
+          name(row.name)===name(leg.player)&&(!team||canonical(row.team)===canonical(team))&&
+          [canonical(home),canonical(away)].includes(canonical(row.team))&&
+          canonical(row.opp)===(canonical(row.team)===canonical(home)?canonical(away):canonical(home))&&
+          row.availableMarkets?.includes(leg.market)&&supportsStatMarket(row,leg.market)&&!row.participationConflict);
+        if(players.length!==1)return {...pending,reason:'free-player-stat-unverified'};
+        actual=statOf(players[0],leg.market);
+      }
+      if(!Number.isFinite(actual))return pending;
+      const proof={resultSource:'nflverse',resultGameId:leg.event,resultDate:leg.kickoff,identityMethod:'exact-schedule-match:'+game.game_id};
+      if(leg.market!=='h2h'&&contractPush(actual,leg.side,leg.line))return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
+      return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
+    }catch{providerErrors.add('Free NFL final statistics unavailable; unresolved picks remain pending.');return pending;}
+  }
   const lineups=new Map<number,unknown>();
   const schedules=new Map<string,unknown>();
   const providerErrors = new Set<string>();
@@ -232,7 +273,8 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
           started=mlbStarted(lineups.get(pk),leg);
         }
       }
-      const grade = gradeSportsLeg(leg,sport,result,terms.book,started);
+      let grade = gradeSportsLeg(leg,sport,result,terms.book,started);
+      if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
       grades.push(grade.status==='pending' && previous[index]?.status!=='pending' ? previous[index] ?? grade : grade);
     }
     const outcome = sportsPaperReturn(legs,grades,row.stake_cents,terms);
