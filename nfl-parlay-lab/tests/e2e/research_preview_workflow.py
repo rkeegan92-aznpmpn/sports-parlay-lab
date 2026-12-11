@@ -39,13 +39,13 @@ try:
   assert all(t['actionable'] is False and len(t['legs'])==6 for t in stale['preview']['options'])
   q1=page.request.get(base+'/api/first-quarter?provider=fanduel&preview=1').json();assert len(q1['preview']['options'])==2 and q1['diagnostics']['freshSidePrices']==0 and q1['diagnostics']['eligibleSideProps']==0
   assert any(g['category']=='freshness' for g in q1['rejectionGroups']);assert q1['providerWarning']
-  page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();panel=page.get_by_role('region',name='FanDuel API research',exact=True)
   panel.get_by_role('button',name='Preview cached six-leg research (stale allowed)',exact=True).click()
   previews=panel.get_by_role('region',name='Stale research previews',exact=True);expect(previews.get_by_role('article')).to_have_count(2,timeout=30000)
   first=previews.get_by_role('article').first.locator('details').first;first.locator('summary').click()
   local=datetime.datetime.now().strftime('%Y-%m-%dT%H:%M');first.locator('input[name="observedAt"]').fill(local);first.locator('input[name="confirmed"]').check()
   first.get_by_role('button',name='Save manual comparison / recheck',exact=True).click();expect(first.get_by_role('status')).to_contain_text('MANUALLY VERIFIED BY USER')
-  page.reload(wait_until='networkidle');panel.get_by_role('button',name='Preview cached six-leg research (stale allowed)',exact=True).click();first=previews.get_by_role('article').first.locator('details').first;expect(first.locator('summary')).to_contain_text('MANUALLY VERIFIED BY USER',timeout=30000)
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();panel.get_by_role('button',name='Preview cached six-leg research (stale allowed)',exact=True).click();first=previews.get_by_role('article').first.locator('details').first;expect(first.locator('summary')).to_contain_text('MANUALLY VERIFIED BY USER',timeout=30000)
   first.locator('summary').click();first.locator('input[name="line"]').fill('999.5');first.locator('input[name="observedAt"]').fill(local);first.locator('input[name="confirmed"]').check();first.get_by_role('button',name='Save manual comparison / recheck',exact=True).click();expect(first.get_by_role('status')).to_contain_text('CHANGED / UNVERIFIED')
   quarter=page.get_by_role('region',name='First Quarter Parlays',exact=True)
   # Owner sequence: strict generation fails first, then the preview tap must clear that error.

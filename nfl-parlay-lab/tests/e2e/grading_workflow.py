@@ -34,7 +34,7 @@ try:
  assert all(isinstance(l['actual'],(int,float)) for l in grades['1']['legs'])
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=fixture_page(browser,viewport={'width':412,'height':915});page.goto(base)
+  page=fixture_page(browser,viewport={'width':412,'height':915});page.goto(base);page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click()
   completed=page.get_by_role('region',name='Completed Picks — Graded',exact=True)
   expect(completed.locator('details')).to_have_count(2)
   expect(page.get_by_role('region',name='Upcoming Picks — Pending',exact=True).locator('details')).to_have_count(2)

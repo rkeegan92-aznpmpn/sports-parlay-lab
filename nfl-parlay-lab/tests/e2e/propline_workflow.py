@@ -19,7 +19,7 @@ try:
  else:raise AssertionError('PropLine readiness timeout')
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='Four-option multi-provider research',exact=True);refresh=q.get_by_role('button',name='Refresh only propline',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();q=page.get_by_role('region',name='Four-option multi-provider research',exact=True);refresh=q.get_by_role('button',name='Refresh only propline',exact=True)
   expect(refresh).to_be_enabled();assert usage()==0;q.get_by_role('checkbox').check()
   page.on('dialog',lambda d:d.accept())
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as full:refresh.click()
@@ -48,7 +48,7 @@ try:
    db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(f'propline:failure:{fingerprint}:Q1',json.dumps({'at':at,'status':429,'code':'daily_limit_exceeded'}),at));db.execute('INSERT OR REPLACE INTO cache(key,value,fetched_at) VALUES(?,?,?)',(f'propline:cooldown:{fingerprint}',json.dumps({'until':at+3600000,'status':429,'code':'daily_limit_exceeded'}),at))
   q.get_by_role('button',name='Generate four options from independent caches',exact=True).click();expect(refresh).to_be_disabled();expect(q).to_contain_text('daily_limit_exceeded');assert usage()==4
   response=page.request.post(base+'/api/research-options',data={'action':'refresh-provider','provider':'propline','period':'Q1','game':'2026_10_BUF_MIN'});assert response.status==207;assert response.json()['refreshFailure']['httpStatus']==429;assert usage()==4
-  page.reload(wait_until='networkidle');assert page.request.get(base+'/api/saved').json()[0]['legs_json']==archive;assert usage()==4;assert not errors,errors;browser.close()
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();assert page.request.get(base+'/api/saved').json()[0]['legs_json']==archive;assert usage()==4;assert not errors,errors;browser.close()
  print('PASS: PropLine third-provider explicit header-auth contract; one-call bulk and bounded selected-game Q1; four FULL/Q1 options; exact source/period/freshness labels, TEST MODE save/reload persistence, single-game FULL block, empty ALL Q1 cache vs targeted response counters, cache-only diagnostics, quota pause without retry, cached generation, phone/tablet. Synthetic external fixtures only; no live key/access verified.')
 finally:
  if child and child.poll() is None:stop_fixture_process(child)
