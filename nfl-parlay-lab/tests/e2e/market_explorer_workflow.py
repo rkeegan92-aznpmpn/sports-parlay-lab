@@ -29,7 +29,7 @@ try:
   event=result['games'][0]['id'];stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
   quote={'eventId':event,'player':'QB One','team':'BUF','period':'q2','stat':'passing_yards','side':'AtLeast','line':75,'odds':150,'observedAt':stamp,'confirmed':True}
   assert page.request.post(base+'/api/markets',data={'action':'manual','quote':{**quote,'team':'KC'}}).status==400
-  page.goto(base,wait_until='networkidle');explorer=page.get_by_role('region',name='Player prop market explorer',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();explorer=page.get_by_role('region',name='Player prop market explorer',exact=True)
   explorer.get_by_role('button',name='Discover cached markets and analyze',exact=True).click();expect(explorer).to_contain_text('PARTIAL',timeout=30000)
   expect(explorer.get_by_role('region',name='Six-pick eligibility diagnostics',exact=True)).to_contain_text('verified players')
   expect(explorer.get_by_role('heading',name='QB One — QB | Team: BUF',exact=True).first).to_be_visible()
@@ -51,7 +51,7 @@ try:
   card=explorer.get_by_role('article').first
   card.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED TEST FIXTURE — NOT LIVE ODDS';el.prepend(p)}")
   card.screenshot(path=str(screenshots/'explorer-verified-player.png'))
-  page.reload(wait_until='networkidle');again=page.request.post(base+'/api/markets',data={'action':'analyze'}).json();assert any(r['source']=='manual' and r['period']=='q2' and r['line']==75 for r in again['rows'])
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();again=page.request.post(base+'/api/markets',data={'action':'analyze'}).json();assert any(r['source']=='manual' and r['period']=='q2' and r['line']==75 for r in again['rows'])
   with fixture_db(folder+'/parlay.db') as db:
    key,value=db.execute("SELECT key,value FROM cache WHERE key LIKE 'fanduel-rest:board:%'").fetchone();cached=json.loads(value);old=datetime.datetime.fromtimestamp(time.time()-10800,datetime.timezone.utc).isoformat()
    for prop in cached['props']:prop['record']['observed_at']=old;prop['meta']['asOf']=old;prop['meta']['observedAt']=old

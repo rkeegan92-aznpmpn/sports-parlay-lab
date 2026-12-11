@@ -22,7 +22,7 @@ try:
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=fixture_page(browser,viewport={'width':800,'height':1280});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
   expect(q.get_by_role('heading',name='First Quarter Parlays',exact=True)).to_be_visible();expect(q.get_by_role('article',name='Best 1Q Triple',exact=True)).to_be_visible();expect(q.get_by_role('article',name='Aggressive 1Q Triple',exact=True)).to_be_visible()
   assert usage('fanduel')==0 and usage('odds-api')==0,'Page load must not spend either provider credits'
   q.get_by_role('combobox',name='Q1 slate',exact=True).select_option('all')

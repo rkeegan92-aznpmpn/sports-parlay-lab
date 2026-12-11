@@ -20,7 +20,7 @@ try:
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
   expect(q.get_by_role('button',name='Refresh only fanduelapi',exact=True)).to_be_enabled();assert usage('fanduel')==0 and usage('odds-api')==0
   q.get_by_role('checkbox').check()
   with page.expect_response(lambda r:'/api/research-options' in r.url and r.request.method=='POST') as refreshed:q.get_by_role('button',name='Refresh only fanduelapi',exact=True).click()
@@ -42,7 +42,7 @@ try:
   recovery=page.request.post(base+'/api/research-options',data={'action':'refresh-provider','provider':'fanduelapi','period':'FULL','game':'ALL','testMode':True});assert recovery.status==207;independent=recovery.json();assert independent['refreshFailure']['httpStatus']==429;assert independent['quotes'] and all(x['provider']=='odds-api' for x in independent['quotes']);assert any(s['ticket'] for s in independent['options'])
   assert usage('fanduel')==2 and usage('odds-api')==3,'Cached analysis, mode/selection, and provider pause must not spend credits'
   invalid=page.request.post(base+'/api/research-options',data={'action':'refresh-provider','provider':'sportsdataio','period':'FULL','game':'ALL'});assert invalid.status==400
-  page.reload(wait_until='networkidle');assert page.request.get(base+'/api/saved').json()[0]['legs_json']==original
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();assert page.request.get(base+'/api/saved').json()[0]['legs_json']==original
   q=page.get_by_role('region',name='Four-option multi-provider research',exact=True);q.get_by_role('button',name='Generate four options from independent caches',exact=True).click();expect(q.get_by_role('article',name='Safer research option',exact=True)).to_be_visible(timeout=30000)
   q.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED MULTI-PROVIDER FIXTURES — NOT LIVE ODDS';el.prepend(p)}")
   images=Path(os.environ.get('PARLAY_E2E_SCREENSHOTS_DIR',app.parent/'docs/screenshots'));images.mkdir(parents=True,exist_ok=True)

@@ -24,7 +24,7 @@ try:
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=fixture_page(browser,viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle')
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click()
   expect(page.get_by_role('heading',name='Manual FanDuel odds entry',exact=True)).to_be_visible()
   game=page.get_by_label('Manual game',exact=True)
   game.locator('option').nth(2).wait_for(state='attached')
@@ -50,7 +50,7 @@ try:
   expect(page.get_by_role('status').filter(has_text='Best Six saved.')).to_be_visible()
   page.get_by_role('button',name='Save Aggressive Six',exact=True).click()
   expect(page.get_by_role('status').filter(has_text='Aggressive Six saved.')).to_be_visible()
-  page.reload(wait_until='networkidle')
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click()
   history=page.get_by_role('region',name='Research saved history',exact=True)
   expect(history.locator('details')).to_have_count(2)
   assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Phone layout overflows'
@@ -97,7 +97,7 @@ try:
   except Exception:time.sleep(.1)
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=fixture_page(browser);page.goto(base)
+  page=fixture_page(browser);page.goto(base);page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click()
   expect(page.get_by_role('alert').filter(has_text='Free provider data is unavailable')).to_be_visible(timeout=30000)
   expect(page.get_by_role('region',name='Research saved history',exact=True).locator('details')).to_have_count(2)
   browser.close()
