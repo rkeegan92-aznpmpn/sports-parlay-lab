@@ -37,7 +37,7 @@ function participants(pick:Pick,sport:FeedSport):string[]{
 export const paperProjection=(pick:Pick)=>!!(pick.baseDfs&&!pick.entryRestriction&&pick.team);
 
 export function canAddProjection(legs:Pick[],pick:Pick) {
-  return paperProjection(pick)&&legs.every(leg=>leg.event!==pick.event&&identity(leg.player)!==identity(pick.player)&&
+  return paperProjection(pick)&&legs.every(leg=>identity(leg.player)!==identity(pick.player)&&
     (!pick.playerId||leg.playerId!==pick.playerId));
 }
 
@@ -198,7 +198,7 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
   const eventLimit = nflSingleGame ? count : 3;
   const fits=(legs:Pick[],pick:Pick)=>!legs.some(leg=>identities(leg).some(person=>identities(pick).includes(person)))&&
     (!pick.player&&pick.market==='h2h'? !legs.some(leg=>leg.event===pick.event&&leg.market==='h2h'):true)&&
-    (nbaResearch||legs.filter(leg=>leg.event===pick.event).length<(book!=='fanduel'||sport==='MMA'?1:eventLimit))&&
+    (book!=='fanduel'||legs.filter(leg=>leg.event===pick.event).length<(sport==='MMA'?1:eventLimit))&&
     (book==='fanduel'||(nbaResearch||canAddProjection(legs,pick))&&(legs.length<count-1||hasDifferentTeams([...legs,pick])));
   function allocatePair(ranked:Pick[][]){
     const paired:Pick[][]=[[],[]];
