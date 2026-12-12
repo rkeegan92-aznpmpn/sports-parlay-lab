@@ -4,7 +4,7 @@
     "buildCommand": "npm ci --include=dev && npm run build"
   },
   "deploy": {
-    "startCommand": "PARLAY_CACHE_ONLY=1 COLLECTOR_MODE=settle-only REQUIRE_PERSISTENT_DB=1 npm start",
+    "startCommand": "cd nfl-parlay-lab && exec env PARLAY_CACHE_ONLY=1 COLLECTOR_MODE=settle-only REQUIRE_PERSISTENT_DB=1 node scripts/run-app.mjs start",
     "healthcheckPath": "/api/health",
     "healthcheckTimeout": 120
   }
