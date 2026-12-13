@@ -2,7 +2,7 @@ export const GAME_MODES=['all','one','two','multiple'] as const;
 export type GameMode=typeof GAME_MODES[number];
 export type GameSelection={mode:GameMode;ids:string[];date?:string};
 export const ALL_GAMES:GameSelection={mode:'all',ids:[]};
-export const NFL_WINDOWS=['week','sunday','monday','thursday'] as const;
+export const NFL_WINDOWS=['week','sunday','sunday-early','sunday-late','sunday-night','monday','thursday'] as const;
 export type NflWindow=typeof NFL_WINDOWS[number];
 
 export function parseGameSelection(mode:unknown,ids:unknown,date:unknown):GameSelection|null{
