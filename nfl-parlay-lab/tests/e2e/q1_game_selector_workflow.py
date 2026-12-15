@@ -20,7 +20,7 @@ try:
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Phoenix');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();q=page.get_by_role('region',name='First Quarter Parlays',exact=True)
   game=q.get_by_role('combobox',name='Q1 game',exact=True);scope=q.get_by_role('combobox',name='Q1 slate',exact=True)
   expect(game.locator('option')).to_have_count(6,timeout=30000);expect(scope).to_have_value('all');assert usage()==0
   labels=game.locator('option').all_text_contents();assert all(any(day in label for label in labels) for day in ['Thu','Sat','Sun','Mon']),labels

@@ -76,12 +76,40 @@ export function parseCsvColumns(text: string, columns: readonly string[]): Recor
   return output;
 }
 export const normName = (n: string) => n.toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|sr|ii|iii|iv)\b/g, '').replace(/\s+/g, ' ').trim();
+/** Only explicit nflverse made/attempted kicking counts support these markets.
+ * A zero is usable only when the player demonstrably attempted a kick in this game.
+ * Schema: https://github.com/nflverse/nflfastR/blob/master/data-raw/nfl_stats_variables.json
+ */
+function verifiedKickingStats(row: Record<string, string>): Record<string, number> {
+  if (row.position !== 'K') return {};
+  const count = (key: string): number | undefined => {
+    const raw = row[key]?.trim();
+    if (!raw || !/^\d+$/.test(raw)) return undefined;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) ? value : undefined;
+  };
+  const fg = count('fg_made'), fgAttempts = count('fg_att');
+  const xp = count('pat_made'), xpAttempts = count('pat_att');
+  // All-zero attempts or missing participation evidence cannot prove a valid losing leg.
+  if (!((fgAttempts ?? 0) > 0 || (xpAttempts ?? 0) > 0)) return {};
+  if ((fg !== undefined && fgAttempts !== undefined && fg > fgAttempts) ||
+      (xp !== undefined && xpAttempts !== undefined && xp > xpAttempts)) return {};
+  const out: Record<string, number> = {};
+  if (fg !== undefined && fgAttempts !== undefined) out.player_field_goals_made = fg;
+  if (xp !== undefined && xpAttempts !== undefined) out.player_extra_points_made = xp;
+  if (Object.hasOwn(out, 'player_field_goals_made') && Object.hasOwn(out, 'player_extra_points_made')) {
+    out.player_kicking_points = 3 * fg! + xp!;
+  }
+  return out;
+}
 export function toGames(recs: Record<string, string>[]): StatGame[] {
   return recs.filter((r) => !r.season_type || r.season_type === 'REG').map((r) => {
     const canonical = (value: string) => ({ LAR: 'LA', JAC: 'JAX', WSH: 'WAS' } as Record<string, string>)[value] ?? value;
     const team = canonical(r.team || r.recent_team), sides = r.game_id?.split('_').slice(-2).map(canonical);
-    const statPresent = (key: string) => Object.hasOwn(r, key) && r[key] !== '' && Number.isFinite(Number(r[key]));
+    const statPresent = (key: string) => Object.hasOwn(r, key) && r[key].trim() !== '' && Number.isFinite(Number(r[key]));
+    const kickingStats = verifiedKickingStats(r);
     const availableMarkets = [
+      ...Object.keys(kickingStats),
       statPresent('passing_yards') && 'player_pass_yds',
       statPresent('passing_yards')&&statPresent('rushing_yards')&&'player_pass_rush_yds',
       statPresent('passing_tds') && 'player_pass_tds',
@@ -110,12 +138,12 @@ export function toGames(recs: Record<string, string>[]): StatGame[] {
       invalidGameDate,
       availableMarkets,
       location: sides?.[1] === team ? 'home' as const : sides?.[0] === team ? 'away' as const : undefined,
-      v: Object.fromEntries(NUM.map((k) => {
+      v: { ...Object.fromEntries(NUM.map((k) => {
         const source = k === 'carries' ? r.rushing_attempts ?? r.carries
           : k === 'attempts' ? r.passing_attempts ?? r.attempts : r[k];
         const value = Number(source);
         return [k, Number.isFinite(value) ? value : 0];
-      })),
+      })), ...kickingStats },
     };
   }).filter((g) => g.name && g.team && Number.isFinite(g.week));
 }
@@ -226,6 +254,9 @@ export function statOf(g: StatGame, market: string): number {
     case 'player_reception_yds': return g.v.receiving_yards;
     case 'player_receptions': return g.v.receptions;
     case 'player_anytime_td': return g.v.rushing_tds + g.v.receiving_tds + g.v.special_teams_tds;
+    case 'player_field_goals_made':
+    case 'player_extra_points_made':
+    case 'player_kicking_points': return g.v[baseMarket(market)];
     default: {const definition=propDefinition(market);if(definition)return g.v[definition.column];throw new Error(`Unsupported market ${market}`);}
   }
 }

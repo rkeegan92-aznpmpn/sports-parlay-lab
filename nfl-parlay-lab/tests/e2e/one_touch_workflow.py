@@ -30,7 +30,7 @@ try:
  start()
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox']);page=fixture_page(browser,viewport={'width':800,'height':1280},timezone_id='America/Denver');errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Live API workspace (requires credits)',exact=True).click();q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();page.get_by_role('button',name='Live API workspace (requires credits)',exact=True).click();q=page.get_by_role('region',name='Four-option multi-provider research',exact=True)
   button=q.get_by_role('button',name='Generate & Save All 4 Pick 6 Tickets',exact=True);expect(button).to_be_enabled();assert usage()==0
   button.click();expect(q.get_by_role('status')).to_contain_text('Refreshing only PropLine');expect(button).to_be_disabled();expect(q.get_by_role('status')).to_contain_text('4 of 4 strategies saved',timeout=30000);assert usage()==1
   expect(q.get_by_role('combobox',name='Four-option game',exact=True)).to_have_value('ALL')
@@ -50,7 +50,7 @@ try:
   paper.evaluate("el=>{const p=document.createElement('p');p.textContent='AUTOMATED ONE-TOUCH PAPER FIXTURES — VIRTUAL FUNDS ONLY';el.prepend(p)}")
   for width,height,label in [(800,1280,'tablet'),(412,915,'phone')]:
    page.set_viewport_size({'width':width,'height':height});assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth');page.screenshot(path=str(images/f'one-touch-paper-{label}.png'),full_page=True)
-  page.reload(wait_until='networkidle');page.get_by_role('button',name='Paper Betting',exact=True).click();paper=page.get_by_role('main',name='Paper Betting dashboard',exact=True);expect(paper.get_by_role('region',name='Paper wager history',exact=True).get_by_role('article')).to_have_count(4)
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();page.get_by_role('button',name='Paper Betting',exact=True).click();paper=page.get_by_role('main',name='Paper Betting dashboard',exact=True);expect(paper.get_by_role('region',name='Paper wager history',exact=True).get_by_role('article')).to_have_count(4)
   # The known four-capture set must not refresh even when the provider request cache expires.
   with fixture_db(env['DB_PATH']) as db:
    row=db.execute("SELECT key,value FROM cache WHERE key LIKE 'propline:v1:snapshot:%:FULL:ALL'").fetchone();snapshot=json.loads(row[1]);snapshot['at']-=360000;db.execute('UPDATE cache SET value=? WHERE key=?',(json.dumps(snapshot),row[0]))

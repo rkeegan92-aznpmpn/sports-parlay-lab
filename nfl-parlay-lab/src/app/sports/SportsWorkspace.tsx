@@ -222,7 +222,10 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
             {BOOKS.map(b => <option key={b} value={b}>{bookNames[b]}</option>)}
           </select></label>
           {selected==='NFL'&&source==='propline'&&<label>NFL schedule <select aria-label="NFL schedule" value={nflWindow} onChange={e=>{setNflWindow(e.target.value as NflWindow);setGameIds([]);}}>
-            <option value="week">Current NFL week</option><option value="sunday">Sunday NFL slate</option>
+            <option value="week">Current NFL week</option><option value="sunday">Sunday NFL slate (all games)</option>
+            <option value="sunday-early">Sunday morning / early games</option>
+            <option value="sunday-late">Sunday afternoon / late games</option>
+            <option value="sunday-night">Sunday night games</option>
             <option value="monday">Monday Night Football</option>
             <option value="thursday">Thursday Night Football</option>
           </select></label>}

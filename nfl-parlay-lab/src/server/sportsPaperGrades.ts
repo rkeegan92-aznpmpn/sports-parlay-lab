@@ -10,6 +10,7 @@ import { PROPLINE_BASE } from './propline.ts';
 import {projectionStats} from '../lib/sports/projectionMarkets.ts';
 import {loadSchedule,loadFinalStats,scheduledKickoff,statOf,supportsStatMarket,type StatGame} from '../lib/providers/stats.ts';
 import {TEAM_ABBR,currentSeason} from '../lib/service.ts';
+import {ESPN_LONGEST_MARKETS,verifiedEspnLongest} from '../lib/providers/espnLongest.ts';
 
 export type PaperSport = FeedSport;
 export const isPaperSport = (value: unknown): value is PaperSport => typeof value === 'string' && Object.hasOwn(SPORT_FEEDS,value);
@@ -24,7 +25,7 @@ const statKeys: Record<string, string> = {
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 const name = (value: unknown) => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'') : '';
 const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const signedProjection = (market:string) => ['player_pass_yds','player_rush_yds','player_reception_yds','player_pass_rush_yds','player_rush_reception_yds'].includes(market);
+const signedProjection = (market:string) => ['player_pass_yds','player_rush_yds','player_reception_yds','player_pass_rush_yds','player_rush_reception_yds','player_reception_longest','player_rush_longest'].includes(market);
 const rulesVersion = 'paper-propline-fullgame-v1';
 
 export function pendingSportsGrade(leg: Pick): LegGrade {
@@ -96,7 +97,7 @@ export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: numbe
     if (!grade || grade.rulesVersion !== rulesVersion || grade.player !== expected.player || grade.market !== leg.market ||
         grade.side !== leg.side || grade.line !== leg.line) return false;
     if (grade.status === 'pending') return true;
-    if (!(grade.resultSource === 'propline' || grade.resultSource === 'nflverse' && leg.sportKey === SPORT_FEEDS.NFL.key) || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
+    if (!(grade.resultSource === 'propline' || (grade.resultSource === 'nflverse' || grade.resultSource === 'espn' && Object.hasOwn(ESPN_LONGEST_MARKETS,leg.market)) && leg.sportKey === SPORT_FEEDS.NFL.key) || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
     if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes','verified-batter-did-not-start'].includes(grade.reason ?? '');
     if (!number(grade.actual) && !(leg.sportKey===SPORT_FEEDS.NFL.key&&signedProjection(leg.market)&&
       typeof grade.actual==='number'&&Number.isFinite(grade.actual))) return false;
@@ -167,6 +168,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
   const results = new Map<string, unknown>();
   let freeSchedule:Promise<Record<string,string>[]>|undefined;
   const freeStats=new Map<number,Promise<StatGame[]>>();
+  const freeSummaries=new Map<string,Promise<unknown>>();
   const canonical=(team:string)=>({LAR:'LA',JAC:'JAX',WSH:'WAS'} as Record<string,string>)[team]??team;
   async function freeNflGrade(leg:Pick):Promise<LegGrade>{
     const pending=pendingSportsGrade(leg);
@@ -183,7 +185,23 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       if(!game.game_id||!game.home_score?.trim()||!game.away_score?.trim()||
         !Number.isFinite(Number(game.home_score))||!Number.isFinite(Number(game.away_score)))return {...pending,reason:'event-not-final'};
       let actual:number;
-      if(leg.market==='h2h'){
+      let resultSource='nflverse',identityMethod='exact-schedule-match:'+game.game_id;
+      if(Object.hasOwn(ESPN_LONGEST_MARKETS,leg.market)){
+        const id=game.espn,requestedTeam=leg.team?TEAM_ABBR[leg.team]:undefined;
+        if(!/^\d+$/.test(id??'')||leg.team&&!requestedTeam)return {...pending,reason:'free-player-stat-unverified'};
+        if(!freeSummaries.has(id))freeSummaries.set(id,(async()=>{
+          const response=await f(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event=${id}`,{
+            signal:AbortSignal.timeout(8000),headers:{'x-provider-cache-name':`espn:final-summary:${id}`},redirect:'error'});
+          if(!response.ok)throw new Error('Free ESPN boxscore unavailable');
+          return response.json();
+        })());
+        const value=verifiedEspnLongest(await freeSummaries.get(id),{id,season,kickoffTs:Date.parse(leg.kickoff),
+          home,away,player:leg.player,playerId:leg.playerId,team:requestedTeam,market:leg.market});
+        if(value===undefined)return {...pending,reason:'free-player-stat-unverified'};
+        actual=value;
+        resultSource='espn';
+        identityMethod='exact-schedule-espn-match:'+game.game_id+':'+id;
+      }else if(leg.market==='h2h'){
         if(![leg.home,leg.away].includes(leg.side)||Number(game.home_score)===Number(game.away_score))return pending;
         actual=Number(leg.side===(Number(game.home_score)>Number(game.away_score)?leg.home:leg.away));
       }else{
@@ -199,7 +217,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         actual=statOf(players[0],leg.market);
       }
       if(!Number.isFinite(actual))return pending;
-      const proof={resultSource:'nflverse',resultGameId:leg.event,resultDate:leg.kickoff,identityMethod:'exact-schedule-match:'+game.game_id};
+      const proof={resultSource,resultGameId:leg.event,resultDate:leg.kickoff,identityMethod};
       if(leg.market!=='h2h'&&contractPush(actual,leg.side,leg.line))return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
       return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
     }catch{providerErrors.add('Free NFL final statistics unavailable; unresolved picks remain pending.');return pending;}

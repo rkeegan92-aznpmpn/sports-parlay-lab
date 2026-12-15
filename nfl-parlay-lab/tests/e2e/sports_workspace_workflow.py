@@ -136,11 +136,17 @@ def verify_footer(page, active):
 
 def open_sport(page, sport):
     if sport == 'NFL':
-        # The original NFL Lab stays at /; its multi-provider snapshot tools also remain on the dashboard.
+        # The NFL home shares the sports builder; the legacy research tools remain optional.
         footer(page).get_by_role('link', name='NFL Parlay Lab', exact=True).click()
         expect(page).to_have_url(base + '/')
+        expect(page.get_by_role('heading', name='NFL Parlay Lab', exact=True)).to_be_visible()
+        expect(page.get_by_role('navigation', name='NFL workspace sections')).to_be_visible()
+        expect(page.get_by_role('button', name='Free data + manual odds', exact=True)).to_have_count(0)
+        page.get_by_role('button', name='Advanced NFL research (optional)', exact=True).click()
         expect(page.get_by_role('button', name='Free data + manual odds', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Paper Betting', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Back to NFL picks', exact=True).click()
+        expect(page.get_by_role('heading', name='NFL Parlay Lab', exact=True)).to_be_visible()
         verify_footer(page, 'NFL Parlay Lab')
         footer(page).get_by_role('link', name='Sports dashboard', exact=True).click()
         expect(page).to_have_url(base + '/sports')
