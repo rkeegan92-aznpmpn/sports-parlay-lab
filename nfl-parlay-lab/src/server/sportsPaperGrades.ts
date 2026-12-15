@@ -11,6 +11,7 @@ import {projectionStats} from '../lib/sports/projectionMarkets.ts';
 import {loadSchedule,loadFinalStats,scheduledKickoff,statOf,supportsStatMarket,type StatGame} from '../lib/providers/stats.ts';
 import {TEAM_ABBR,currentSeason} from '../lib/service.ts';
 import {ESPN_LONGEST_MARKETS,verifiedEspnLongest} from '../lib/providers/espnLongest.ts';
+import {supportsEspnNbaMarket,verifiedEspnNbaEvent,verifiedEspnNbaResult} from '../lib/providers/espnNba.ts';
 
 export type PaperSport = FeedSport;
 export const isPaperSport = (value: unknown): value is PaperSport => typeof value === 'string' && Object.hasOwn(SPORT_FEEDS,value);
@@ -97,8 +98,9 @@ export function sportsPaperReturn(legs: Pick[], grades: LegGrade[], stake: numbe
     if (!grade || grade.rulesVersion !== rulesVersion || grade.player !== expected.player || grade.market !== leg.market ||
         grade.side !== leg.side || grade.line !== leg.line) return false;
     if (grade.status === 'pending') return true;
-    if (!(grade.resultSource === 'propline' || (grade.resultSource === 'nflverse' || grade.resultSource === 'espn' && Object.hasOwn(ESPN_LONGEST_MARKETS,leg.market)) && leg.sportKey === SPORT_FEEDS.NFL.key) || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
-    if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes','verified-batter-did-not-start'].includes(grade.reason ?? '');
+    if (!(grade.resultSource === 'propline' || (grade.resultSource === 'nflverse' || grade.resultSource === 'espn' && Object.hasOwn(ESPN_LONGEST_MARKETS,leg.market)) && leg.sportKey === SPORT_FEEDS.NFL.key ||
+      grade.resultSource === 'espn' && leg.sportKey === SPORT_FEEDS.NBA.key && supportsEspnNbaMarket(leg.market) && grade.identityMethod?.startsWith('exact-scoreboard-espn-nba-match:')) || grade.resultGameId !== leg.event || grade.resultDate !== leg.kickoff) return false;
+    if (grade.status === 'void') return ['verified-event-cancelled','verified-zero-minutes','verified-batter-did-not-start','verified-player-did-not-play'].includes(grade.reason ?? '');
     if (!number(grade.actual) && !(leg.sportKey===SPORT_FEEDS.NFL.key&&signedProjection(leg.market)&&
       typeof grade.actual==='number'&&Number.isFinite(grade.actual))) return false;
     if (grade.status === 'push') return leg.market !== 'h2h' && contractPush(grade.actual,leg.side,leg.line);
@@ -222,6 +224,47 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
     }catch{providerErrors.add('Free NFL final statistics unavailable; unresolved picks remain pending.');return pending;}
   }
+  // Use the public NBA schedule and final box score independently of metered odds.
+  const nbaRequests=new Map<string,Promise<unknown>>();
+  const nbaDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'});
+  const loadNbaPublic=(cacheKey:string,url:string,ttl:number)=>{
+    const prior=nbaRequests.get(cacheKey);
+    if(prior)return prior;
+    const request=(async()=>{
+      const cached=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
+      if(cached&&cached.fetched_at<=now&&now-cached.fetched_at<ttl){
+        try{return JSON.parse(cached.value) as unknown;}catch{/* Re-fetch invalid cached data. */}
+      }
+      const response=await f(url,{signal:AbortSignal.timeout(8000),redirect:'error'});
+      if(!response.ok)throw new Error('Public NBA result unavailable');
+      const body:unknown=await response.json();
+      db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at').run(cacheKey,JSON.stringify(body),now);
+      return body;
+    })();
+    nbaRequests.set(cacheKey,request);
+    return request;
+  };
+  async function freeNbaGrade(leg:Pick):Promise<LegGrade>{
+    const pending=pendingSportsGrade(leg);
+    if(!supportsEspnNbaMarket(leg.market)||leg.sportKey!==SPORT_FEEDS.NBA.key)return {...pending,reason:'free-player-stat-unverified'};
+    try{
+      const day=nbaDay.format(Date.parse(leg.kickoff)).replaceAll('-','');
+      const root='https://site.api.espn.com/apis/site/v2/sports/basketball/nba';
+      const schedule=await loadNbaPublic('sports-paper-espn-nba-scoreboard:v1:'+day,root+'/scoreboard?dates='+day,10*60_000);
+      const event=verifiedEspnNbaEvent(schedule,leg);
+      if(!event)return {...pending,reason:'free-result-event-unverified'};
+      if(!event.final)return {...pending,reason:'event-not-final'};
+      const summary=await loadNbaPublic('sports-paper-espn-nba-summary:v1:'+event.id,root+'/summary?event='+event.id,15*60_000);
+      const result=verifiedEspnNbaResult(summary,event.id,leg);
+      if(!result)return {...pending,reason:'free-player-stat-unverified'};
+      const proof={resultSource:'espn',resultGameId:leg.event,resultDate:leg.kickoff,
+        identityMethod:'exact-scoreboard-espn-nba-match:'+event.id,resolvedPlayerId:result.espnPlayerId};
+      if('void' in result)return {...pending,...proof,status:'void',reason:'verified-player-did-not-play'};
+      const actual=result.actual;
+      if(leg.market!=='h2h'&&contractPush(actual,leg.side,leg.line))return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
+      return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
+    }catch{providerErrors.add('Free NBA final statistics unavailable; unresolved picks remain pending.');return {...pending,reason:'final-result-unavailable'};}
+  }
   const lineups=new Map<number,unknown>();
   const schedules=new Map<string,unknown>();
   const providerErrors = new Set<string>();
@@ -260,8 +303,8 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             result = cached ? JSON.parse(cached.value) : null;
             providerErrors.add('PropLine box scores unavailable. Verified prior paper grades were retained.');
           }
-        } else if (oddsCacheOnly() && !cached) providerErrors.add('Sports paper grading is cache-only and no cached result exists. No metered request was made.');
-        else if (!key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
+        } else if (sport!=='NBA' && oddsCacheOnly() && !cached) providerErrors.add('Sports paper grading is cache-only and no cached result exists. No metered request was made.');
+        else if (sport!=='NBA' && !key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
         results.set(cacheKey,result);
       }
       const result=results.get(cacheKey);
@@ -293,6 +336,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       }
       let grade = gradeSportsLeg(leg,sport,result,terms.book,started);
       if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
+      if(sport==='NBA'&&grade.status==='pending')grade=await freeNbaGrade(leg);
       grades.push(grade.status==='pending' && previous[index]?.status!=='pending' ? previous[index] ?? grade : grade);
     }
     const outcome = sportsPaperReturn(legs,grades,row.stake_cents,terms);
