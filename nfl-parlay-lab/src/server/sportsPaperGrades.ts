@@ -297,9 +297,19 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
     const previous = JSON.parse(row.previous) as LegGrade[];
     const grades: LegGrade[] = [];
     for (const [index,leg] of legs.entries()) {
-      if (!(Date.parse(leg.kickoff) < now) || !/^\d+$/.test(leg.event)) {
+      const startedAlready=Date.parse(leg.kickoff)<now;
+      const numericEvent=/^\d+$/.test(leg.event);
+      if (!startedAlready || !numericEvent) {
         const prior=previous[index];
-        grades.push(prior && prior.status!=='pending' ? prior : {...pendingSportsGrade(leg),reason:Date.parse(leg.kickoff)>=now?'awaiting-kickoff':'unsupported-or-invalid-event-id'});
+        // PropLine's stats URL requires a numeric event ID. Public result adapters
+        // independently match the saved game/fighter pair and date, so opaque
+        // provider IDs accepted at ticket creation need not block those lookups.
+        const publicMatch=startedAlready&&typeof leg.event==='string'&&leg.event.trim().length>0&&
+          ((sport==='NBA'&&leg.sportKey===SPORT_FEEDS.NBA.key&&supportsEspnNbaMarket(leg.market))||
+           (sport==='MMA'&&isEspnMmaSport(leg.sportKey)&&supportsEspnMmaMarket(leg.market)));
+        const grade=publicMatch?(sport==='NBA'?await freeNbaGrade(leg):await freeMmaGrade(leg)):
+          {...pendingSportsGrade(leg),reason:Date.parse(leg.kickoff)>=now?'awaiting-kickoff':'unsupported-or-invalid-event-id'};
+        grades.push(prior&&prior.status!=='pending'&&grade.status==='pending'?prior:grade);
         continue;
       }
       const cacheKey = `sports-paper-stats:v1:${sport}:${leg.event}`;

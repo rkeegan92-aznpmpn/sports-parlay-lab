@@ -115,6 +115,56 @@ test('NBA paper wagers on all three books settle from free ESPN final data witho
   }finally{db.close();}
 });
 
+test('Opaque event IDs: NBA paper wagers on all three books settle from free ESPN final data without metered requests or duplicate ledger entries',async()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const opaquePicks=picks.map(p=>({...p,event:'provider-event-'+p.event}));
+    for(const book of ['fanduel','prizepicks','underdog'] as const){
+      recordPaperWager(db,{key:'nba-'+book,season:2026,week:0,date:'2026-12-10'},
+        'Safer','nba','manual',start-60000,16,opaquePicks,{book,mode:'standard',payoutVersion:1},opaquePicks.map(pendingSportsGrade));
+    }
+    let calls=0,finished=false;
+    const fixtureFetch:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));
+      assert.equal(url.origin,'https://site.api.espn.com');
+      assert.equal(new Headers(init?.headers).has('X-API-Key'),false);
+      calls++;
+      if(url.pathname.endsWith('/scoreboard')){
+        assert.equal(url.searchParams.get('dates'),'20261210');
+        const data=structuredClone(scoreboard);
+        if(!finished)data.events[0].competitions[0].status.type={completed:false,state:'in',name:'STATUS_IN_PROGRESS'};
+        return Response.json(data);
+      }
+      assert.ok(url.pathname.endsWith('/summary'));
+      assert.equal(url.searchParams.get('event'),'401');
+      return Response.json(summary);
+    };
+    await gradeSportsWagers(db,fixtureFetch,start-1000,'','NBA');
+    assert.equal(calls,0);
+    await gradeSportsWagers(db,fixtureFetch,start+3600000,'','NBA');
+    assert.ok(sportsPaperHistory(db,'NBA').wagers.every(w=>w.status==='pending'));
+    finished=true;
+    const finalAt=start+4*3600000;
+    const result=await gradeSportsWagers(db,fixtureFetch,finalAt,'','NBA');
+    assert.deepEqual(result.providerErrors,[]);
+    reconcilePaperLedger(db,finalAt);
+    const history=sportsPaperHistory(db,'NBA');
+    for(const wager of history.wagers){
+      assert.equal(wager.status,'win');
+      assert.deepEqual(wager.grades.map(g=>g.actual),[3,1,39,3]);
+      assert.ok(wager.grades.every(g=>g.resultSource==='espn'));
+    }
+    assert.equal(history.wagers.length,3);
+    assert.equal(calls,3);
+    await gradeSportsWagers(db,fixtureFetch,finalAt+1000,'','NBA');
+    reconcilePaperLedger(db,finalAt+1000);
+    assert.equal(calls,3);
+    assert.equal(sportsPaperHistory(db,'NBA').availableCents,history.availableCents);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM paper_ledger WHERE kind='settlement'").get() as {n:number}).n,3);
+  }finally{db.close();}
+});
+
 test('NBA public results recover from a transient schedule failure; a persistent outage never invents or erases grades',async()=>{
   const db=new Database(':memory:');
   try{
