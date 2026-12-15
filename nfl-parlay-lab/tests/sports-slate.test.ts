@@ -318,3 +318,23 @@ test('FanDuel finds a full ticket when a preferred quote would block an event sl
   assert.deepEqual(option.legs.map(leg => leg.key), ['one', 'two', 'three', 'alternate']);
   assert.equal(slateOptions(picks, 'NFL', 'fanduel', 5)[0].legs.length, 0);
 });
+
+test('NFL pickem entries diversify events when possible and preserve single-game entries',()=>{
+  for(const book of ['prizepicks','underdog'] as const){
+    const base=slatePicks(fixture('NFL'), 'NFL', book, now)[0];
+    assert.ok(base);
+    const picks:Pick[]=Array.from({length:24},(_,i)=>{
+      const game=i<12?'first':'second';
+      const home=game+' home',away=game+' away';
+      return {...base,event:game,home,away,team:i%2===0?home:away,
+        player:'Athlete '+String(i).padStart(2,'0'),playerId:'player-'+i,key:game+'-'+String(i).padStart(2,'0')};
+    });
+    const options=slateOptions(picks,'NFL',book,6);
+    assert.equal(options.filter(o=>o.legs.length===6).length,4);
+    assert.ok(options.every(o=>new Set(o.legs.map(l=>l.event)).size===2));
+    assert.equal(new Set(options.flatMap(o=>o.legs.map(l=>l.player))).size,24);
+    const single=slateOptions(picks.filter(p=>p.event==='first'),'NFL',book,6);
+    assert.equal(single.filter(o=>o.legs.length===6).length,2);
+    assert.ok(single.flatMap(o=>o.legs).every(l=>l.event==='first'));
+  }
+});

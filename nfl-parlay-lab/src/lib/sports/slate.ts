@@ -242,7 +242,23 @@ export function slateOptions(picks: Pick[], sport: FeedSport, book: Book, count:
       ? sportsbookLegs(pool, count, pick => identities(pick)[0] ?? pick.key, eventLimit)
       : hasPair && index < 2 ? paired[index] : [];
 
-    if(!legs.length)for(const pick of pool){
+    if(!legs.length && sport==='NFL' && book!=='fanduel'){
+      // An all-game or explicitly multi-game slate should not be exhausted
+      // one matchup at a time simply because DFS quotes sort alphabetically.
+      // Preserve provider eligibility and allow single-game tickets when only
+      // one eligible event was selected or remains.
+      while(legs.length<count){
+        const eventCounts=new Map<string,number>();
+        for(const leg of legs)eventCounts.set(leg.event,(eventCounts.get(leg.event)??0)+1);
+        let best:Pick|undefined;
+        for(const candidate of pool){
+          if(!fits(legs,candidate))continue;
+          if(!best || (eventCounts.get(candidate.event)??0)<(eventCounts.get(best.event)??0))best=candidate;
+        }
+        if(!best)break;
+        legs.push(best);
+      }
+    }else if(!legs.length)for(const pick of pool){
       if(fits(legs,pick))legs.push(pick);
       if(legs.length===count)break;
     }

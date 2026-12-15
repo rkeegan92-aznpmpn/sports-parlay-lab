@@ -26,7 +26,7 @@ try:
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
   page=fixture_page(browser,viewport={'width':412,'height':915});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
+  page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();panel=page.get_by_role('region',name='FanDuel API research',exact=True)
   with fixture_db(folder+'/parlay.db') as db:assert db.execute("SELECT COUNT(*) FROM cache WHERE key LIKE 'fanduel-rest:%'").fetchone()[0]==0,'Page loads must not consume REST quota'
   panel.get_by_role('combobox',name='Full-game slate',exact=True).select_option('all')
   panel.get_by_role('checkbox',name='TEST MODE',exact=False).check()
@@ -48,7 +48,7 @@ try:
   history=page.get_by_role('region',name='Research saved history',exact=True);expect(history.locator('details')).to_have_count(2)
   for width,height in [(412,915),(800,1280)]:
    page.set_viewport_size({'width':width,'height':height});assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
-  page.reload(wait_until='networkidle');expect(history.locator('details')).to_have_count(2);assert not errors,errors
+  page.reload(wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();expect(history.locator('details')).to_have_count(2);assert not errors,errors
   browser.close()
  with fixture_db(folder+'/parlay.db') as db:
   before=db.execute('SELECT * FROM saved_tickets ORDER BY id').fetchall();assert len(before)==2
@@ -59,7 +59,7 @@ try:
  stop();env['PARLAY_E2E_FANDUEL_FAIL']='1';start()
  with sync_playwright() as p:
   browser=p.chromium.launch(executable_path=chromium_path(),headless=True,args=['--no-sandbox'])
-  page=fixture_page(browser,viewport={'width':800,'height':1280});page.goto(base,wait_until='networkidle');panel=page.get_by_role('region',name='FanDuel API research',exact=True)
+  page=fixture_page(browser,viewport={'width':800,'height':1280});page.goto(base,wait_until='networkidle');page.get_by_role('button',name='Advanced NFL research (optional)',exact=True).click();panel=page.get_by_role('region',name='FanDuel API research',exact=True)
   panel.get_by_role('button',name='Fetch NFL events and props',exact=True).click();expect(panel.get_by_role('alert')).to_contain_text('monthly quota exhausted')
   assert 'sensitive-provider-message' not in page.content()
   panel.get_by_role('button',name='Generate Two Aggressive Options from cache',exact=True).click();expect(panel.get_by_role('alert')).to_contain_text('newer provider failure')

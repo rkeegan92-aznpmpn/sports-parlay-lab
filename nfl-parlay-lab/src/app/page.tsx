@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { SportsWorkspace } from './sports/SportsWorkspace';
 import PaperBettingWorkspace from './components/PaperBettingWorkspace';
 import MultiProviderWorkspace from './components/MultiProviderWorkspace';
 import MarketExplorer from './components/MarketExplorer';
@@ -59,6 +60,13 @@ const saveRequestError = (error: unknown, fallback: string) => {
 };
 
 export default function Home() {
+ const [advanced,setAdvanced]=useState(false);
+ return <><div className="mx-auto flex max-w-6xl flex-wrap gap-2 p-3">
+   <Link className="rounded border border-line px-3 py-2" href="/sports">All sports dashboard</Link>
+   <button type="button" className="rounded border border-line px-3 py-2" aria-expanded={advanced} onClick={()=>setAdvanced(value=>!value)}>{advanced?'Back to NFL picks':'Advanced NFL research (optional)'}</button>
+ </div>{advanced?<LegacyResearch/>:<SportsWorkspace sport="NFL"/>}</>;
+}
+function LegacyResearch() {
  const [workspace,setWorkspace]=useState<'free'|'live'|'paper'>('free');
  return <><nav className="flex flex-wrap gap-3 p-3"><Link className="rounded border border-line p-3" href="/sports">Sports: NFL / NBA / MLB / MMA</Link><button className="rounded border border-line p-3" onClick={()=>setWorkspace('free')}>Free data + manual odds</button><button className="rounded border border-line p-3" onClick={()=>setWorkspace('live')}>Live API workspace (requires credits)</button><button className="rounded border border-line p-3" onClick={()=>setWorkspace('paper')}>Paper Betting</button></nav>{workspace==='paper'?<PaperBettingWorkspace/>:<><MultiProviderWorkspace/><MarketExplorer/><FirstQuarterWorkspace/>{workspace==='free'?<><FanDuelWorkspace/><FreeWorkspace/></>:<LiveHome/>}<EvaluationDashboard/></>}</>;
 }
