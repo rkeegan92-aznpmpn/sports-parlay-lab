@@ -1,3 +1,4 @@
+import {publicResultLoader,explainResultFailure} from './publicResults.ts';
 import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
 import type Database from 'better-sqlite3';
@@ -231,25 +232,8 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
     }catch{providerErrors.add('Free NFL final statistics unavailable; unresolved picks remain pending.');return pending;}
   }
   // Use the public NBA schedule and final box score independently of metered odds.
-  const publicRequests=new Map<string,Promise<unknown>>();
   const nbaDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'});
-  const loadPublicResult=(cacheKey:string,url:string,ttl:number)=>{
-    const prior=publicRequests.get(cacheKey);
-    if(prior)return prior;
-    const request=(async()=>{
-      const cached=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
-      if(cached&&cached.fetched_at<=now&&now-cached.fetched_at<ttl){
-        try{return JSON.parse(cached.value) as unknown;}catch{/* Re-fetch invalid cached data. */}
-      }
-      const response=await f(url,{signal:AbortSignal.timeout(8000),redirect:'error'});
-      if(!response.ok)throw new Error('Public result unavailable');
-      const body:unknown=await response.json();
-      db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at').run(cacheKey,JSON.stringify(body),now);
-      return body;
-    })();
-    publicRequests.set(cacheKey,request);
-    return request;
-  };
+  const loadPublicResult=publicResultLoader(db,f,now);
   async function freeNbaGrade(leg:Pick):Promise<LegGrade>{
     const pending=pendingSportsGrade(leg);
     if(!supportsEspnNbaMarket(leg.market)||leg.sportKey!==SPORT_FEEDS.NBA.key)return {...pending,reason:'free-player-stat-unverified'};
@@ -269,7 +253,10 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       const actual=result.actual;
       if(leg.market!=='h2h'&&contractPush(actual,leg.side,leg.line))return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
       return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
-    }catch{providerErrors.add('Free NBA final statistics unavailable; unresolved picks remain pending.');return {...pending,reason:'final-result-unavailable'};}
+    }catch(error){
+      providerErrors.add(explainResultFailure('NBA',error));
+      return {...pending,reason:'public-result-fetch-failed'};
+    }
   }
   async function freeMmaGrade(leg:Pick):Promise<LegGrade>{
     const pending=pendingSportsGrade(leg);
@@ -292,7 +279,10 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       const actual=result.actual;
       if(leg.market!=='h2h'&&contractPush(actual,leg.side,leg.line))return {...pending,...proof,status:'push',actual,reason:'verified-final-result'};
       return {...pending,...proof,status:'settled',actual,hit:(leg.market==='h2h'?actual===1:contractHit(actual,leg.side,leg.line))?1:0,reason:'verified-final-result'};
-    }catch{providerErrors.add('Free UFC final statistics unavailable; unresolved picks remain pending.');return {...pending,reason:'final-result-unavailable'};}
+    }catch(error){
+      providerErrors.add(explainResultFailure('UFC',error));
+      return {...pending,reason:'public-result-fetch-failed'};
+    }
   }
   const lineups=new Map<number,unknown>();
   const schedules=new Map<string,unknown>();
