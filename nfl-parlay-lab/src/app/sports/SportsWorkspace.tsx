@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { BOOKS, SPORT_FEEDS, type Book, type FeedSport, type slateOptions } from '@/lib/sports/slate';
+import { BOOKS, SPORT_FEEDS, type Book, type FeedSport, type Pick, type slateOptions } from '@/lib/sports/slate';
 import { useEffect, useRef, useState } from 'react';
 import {SportsPaperHistory} from './SportsPaperHistory';
 import {ProjectionBoard,type Projection} from './ProjectionBoard';
+import {MarketInventory} from './MarketInventory';
+import type {OfferedQuote} from '@/lib/sports/marketInventory';
 import {PracticeBoard} from './PracticeBoard';
 import type {PracticeSource} from '@/lib/sports/practice';
 import {acceptsEntryCount,entryLimits,type EntryMode} from '@/lib/sports/dfs';
@@ -15,6 +17,7 @@ type Option=ReturnType<typeof slateOptions>[number]&{paperOptionId?:string};
 type Archive={fetchedAt:string;lines:{player:string;matchup:string;market:string;side:string;line:number|null;odds?:number}[]};
 type Feed = {status?: string; fetchedAt?: string | null; quotaRemaining?: string | null; quotaResetAt?: number | null; options?: Option[]; error?: string;
   quotaBudget?:{limit:number;remaining:number;resetAt:number;cooldownUntil:number|null}|null;
+  offeredQuotes?:OfferedQuote[];sportsbookPicks?:Pick[];
   projections?:Projection[];coverage?:string;missingMarkets?:string[];unsupportedMarkets?:string[];
   archive?:Archive|null;cacheOnly?:boolean;manualRefreshEnabled?:boolean;keyConfigured?:boolean;slateLabel?:string|null;researchOnly?:boolean;
   games?:{id:string;matchup:string;kickoff:string}[];dates?:string[];selectionReason?:string|null;
@@ -320,6 +323,9 @@ export function SportsWorkspace({sport}:{sport?:FeedSport}) {
           <Link href={current.href} className="inline-block rounded bg-blue-700 px-4 py-2 text-white">Open {selected} Parlay Lab</Link>
         )}
       </section>
+      {source==='propline'&&<MarketInventory key={endpoint+':markets'} sport={selected} book={book} count={count}
+        quotes={feed?.offeredQuotes??[]} picks={feed?.sportsbookPicks??[]} missingMarkets={feed?.missingMarkets??[]}
+        saving={saving} onSave={selection=>void save({selection})}/>}
       {source==='propline'&&book!=='fanduel'&&<ProjectionBoard key={endpoint} book={book} mode={mode} count={count}
         projections={feed?.projections??[]} coverage={feed?.coverage??'unverified'}
         missingMarkets={feed?.missingMarkets??[]} unsupportedMarkets={feed?.unsupportedMarkets??[]}

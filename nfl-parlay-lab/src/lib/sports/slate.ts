@@ -41,10 +41,20 @@ export function canAddProjection(legs:Pick[],pick:Pick) {
     (!pick.playerId||leg.playerId!==pick.playerId));
 }
 
+/** Shared custom sportsbook ticket eligibility, also rechecked against the server's scoped cache. */
+export function canAddSportsbookPick(legs:Pick[],pick:Pick,sport:FeedSport,count:number,singleGame:boolean){
+  if(!sportsbookMarkets(sport).includes(pick.market)||!Number.isFinite(pick.decimal)||pick.decimal<=1||
+    !Number.isSafeInteger(pick.odds)||Math.abs(pick.odds)<100||legs.length>=count||legs.some(leg=>leg.key===pick.key))return false;
+  const people=participants(pick,sport);
+  if(legs.some(leg=>participants(leg,sport).some(person=>people.includes(person))))return false;
+  const limit=sport==='MMA'?1:sport==='NFL'&&singleGame?count:3;
+  return legs.filter(leg=>leg.event===pick.event).length<limit;
+}
+
 export const hasDifferentTeams=(legs:Pick[])=>new Set(legs.map(leg=>identity(leg.team??''))).size>=2;
 export function sportsbookMarkets(sport:FeedSport){
   const configured=SPORT_FEEDS[sport].markets.split(',');
-  return sport==='NFL'?configured:[...new Set([...configured,...Object.keys(projectionStats[sport])])];
+  return [...new Set([...configured,...Object.keys(projectionStats[sport]),...(sport==='NFL'?['player_anytime_td']:[])])];
 }
 
 export type NbaPlayerResolver = (player:string, playerId:unknown, home:string, away:string) =>
@@ -58,16 +68,16 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
   const conflicts = new Set<string>();
   for (const value of array(data)) {
     const e = object(value);
-    if ((typeof e.id !== 'number' && typeof e.id !== 'string') || !e.id || e.live === true || e.completed===true ||
+    if ((typeof e.id !== 'number' && typeof e.id !== 'string') || !e.id || e.redacted===true || e.suspended===true || e.active===false || e.live === true || e.completed===true ||
         typeof e.status==='string'&&['final','completed','cancelled','canceled','in_progress','postponed'].includes(e.status.toLowerCase()) ||
         typeof e.commence_time !== 'string' || !(Date.parse(e.commence_time) > now) ||
         typeof e.home_team !== 'string' || typeof e.away_team !== 'string') continue;
     const event = String(e.id);
-    for (const b of array(e.bookmakers).map(object).filter(b => b.key === book)) {
+    for (const b of array(e.bookmakers).map(object).filter(b => b.key === book&&!b.redacted&&!b.suspended&&b.active!==false&&!b.suspended_at)) {
       for (const m of array(b.markets).map(object)) {
-        if (typeof m.key !== 'string' || (book==='fanduel'&&!markets.has(m.key)) || m.suspended_at || m.period && m.period !== 'full') continue;
+        if (typeof m.key !== 'string' || (book==='fanduel'&&!markets.has(m.key)) || m.suspended_at || m.redacted || m.suspended===true || m.active===false || m.period && m.period !== 'full') continue;
         for (const o of array(m.outcomes).map(object)) {
-          if (typeof o.name !== 'string' || o.suspended_at || (book==='fanduel' && (typeof o.price !== 'number' || !Number.isFinite(o.price) || Math.abs(o.price)<100))) continue;
+          if (typeof o.name !== 'string' || o.suspended_at || o.redacted || o.suspended===true || o.active===false || (book==='fanduel' && (typeof o.price !== 'number' || !Number.isSafeInteger(o.price) || Math.abs(o.price)<100 || Math.abs(o.price)>100000))) continue;
           const timestamp = o.last_seen_at ?? m.last_update ?? b.last_update;
           if (typeof timestamp !== 'string' || !(Date.parse(timestamp) <= now && Date.parse(timestamp) >= now - 1_800_000)){
             if(diagnostics)diagnostics.staleQuotes++;
@@ -80,6 +90,11 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
           const line = typeof o.point === 'number' && Number.isFinite(o.point) ? o.point : null;
           const player = typeof o.description === 'string' ? o.description.trim() : '';
           const gameMarket = m.key === 'h2h' || m.key === 'total_rounds';
+          const scorer=sport==='NFL'&&book==='fanduel'&&m.key==='player_anytime_td';
+          // PropLine publishes a name/description match with null point for named scorer offers.
+          const namedScorer=scorer&&line===null&&o.point==null&&!!identity(player)&&
+            (o.name==='Yes'||identity(o.name)===identity(player));
+          const side=namedScorer?'Yes':o.name;
           if(book!=='fanduel'&&gameMarket)continue;
           if(!gameMarket&&!identity(player)){
             if(diagnostics)diagnostics.missingPlayers++;
@@ -88,8 +103,8 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
           if(book==='prizepicks'&&o.allowed_wager_types!=null&&o.allowed_wager_types!=='under_or_over'&&
             !(o.allowed_wager_types==='over'&&o.name==='Over'))continue;
           if (m.key === 'h2h' ? book !== 'fanduel' || ![e.home_team, e.away_team].includes(o.name)
-            : !['Over', 'Under'].includes(o.name) || line === null || (!gameMarket && !identity(player))) continue;
-          const key = JSON.stringify([event, identity(player), m.key, o.name, line]);
+            : scorer ? !namedScorer : !['Over', 'Under'].includes(o.name) || line === null || (!gameMarket && !identity(player))) continue;
+          const key = JSON.stringify([event, identity(player), m.key, side, line]);
           const odds=book==='fanduel'?o.price as number:0;
           const suppliedTeam=sport==='MMA'?[e.home_team,e.away_team].find(fighter=>identity(fighter)===identity(player))
             : [e.home_team,e.away_team].find(value=>value===o.player_team);
@@ -111,7 +126,7 @@ export function slatePicks(data: unknown, sport: FeedSport, book: Book, now = Da
             : !baseDfs||lineType==='alternate'?'Entry payout unavailable'
             : book==='underdog'&&sport==='MLB'&&m.key.startsWith('batter_')&&!/^mlb:\d+$/.test(String(o.player_id))
               ?'Starting lineup verification unavailable':undefined;
-          const pick:Pick = { key, event, sportKey:typeof e.sport_key==='string'?e.sport_key:SPORT_FEEDS[sport].key, matchup: `${e.away_team} vs ${e.home_team}`, player, market: m.key, side: o.name, line, decimal: book==='fanduel'?americanToDecimal(odds):0, odds, kickoff: e.commence_time, home: e.home_team, away: e.away_team, playerId: rosterPlayer?.playerId??(typeof o.player_id === 'string' ? o.player_id : null), observedAt: timestamp, team,
+          const pick:Pick = { key, event, sportKey:typeof e.sport_key==='string'?e.sport_key:SPORT_FEEDS[sport].key, matchup: `${e.away_team} vs ${e.home_team}`, player, market: m.key, side, line, decimal: book==='fanduel'?americanToDecimal(odds):0, odds, kickoff: e.commence_time, home: e.home_team, away: e.away_team, playerId: rosterPlayer?.playerId??(typeof o.player_id === 'string' ? o.player_id : null), observedAt: timestamp, team,
             ...(book==='fanduel'?{}:{baseDfs,lineType:typeof lineType==='string'?lineType:undefined,tier:typeof tier==='string'?tier:undefined,pickMultiplier,entryRestriction}),
             mlbGamePk:typeof e.mlb_game_pk==='number'&&Number.isSafeInteger(e.mlb_game_pk)&&e.mlb_game_pk>0?e.mlb_game_pk:undefined };
           const previous = picks.get(key);

@@ -244,6 +244,18 @@ export function toFirstQuarterStats(records: Record<string, string>[], playerSta
   }
   return { playerGames, teamGames, gameTotals };
 }
+/** FanDuel scorer grading: a passing TD is never a scorer TD.
+ * Special-teams-only scores need scoring-play proof to distinguish a player return
+ * from a blocked kick credited to the unit. Do not use unverified missing-as-zero fields.
+ */
+export function verifiedFanDuelAnytimeTd(game:StatGame):number|undefined{
+  if(!game.availableMarkets?.includes('player_anytime_td')||game.participationConflict)return;
+  const v=game.v;
+  if(![v.rushing_tds,v.receiving_tds,v.special_teams_tds].every(x=>Number.isSafeInteger(x)&&x>=0)||
+    v.rushing_tds+v.receiving_tds===0&&v.special_teams_tds>0)return;
+  return v.rushing_tds+v.receiving_tds;
+}
+
 export function statOf(g: StatGame, market: string): number {
   switch (baseMarket(market)) {
     case 'player_pass_rush_yds': return g.v.passing_yards+g.v.rushing_yards;

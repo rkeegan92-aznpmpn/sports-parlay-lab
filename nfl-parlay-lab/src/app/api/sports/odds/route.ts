@@ -2,8 +2,9 @@ import {legacyPropLineAudit} from '@/server/propLineLegacyRepair.ts';
 import {oddsCacheOnly} from '@/server/providerMode.ts';
 import {dailyResetTime,meteredFetch,providerBudget,MAX_PROPLINE_DAILY_LIMIT,setPropLineDailyLimit} from '@/server/providerQuota.ts';
 import { NextRequest, NextResponse } from 'next/server';
-import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks,sportsbookMarkets, type Book, type FeedSport } from '@/lib/sports/slate.ts';
-import {projectionStats,researchMarkets} from '@/lib/sports/projectionMarkets.ts';
+import { BOOKS, SPORT_FEEDS, slateCacheKey, slateOptions, slatePicks, type Book, type FeedSport } from '@/lib/sports/slate.ts';
+import {researchMarkets} from '@/lib/sports/projectionMarkets.ts';
+import {requestedBoardMarkets,offeredQuotes} from '@/lib/sports/marketInventory.ts';
 import { archivedFullPropLine, propLineCredentialId, PROPLINE_BASE } from '@/server/propline.ts';
 import { getDb } from '@/server/db.ts';
 import { isPaperSport } from '@/server/sportsPaperGrades.ts';
@@ -38,7 +39,7 @@ async function refresh(sport: FeedSport, book:Book, key: string, cacheKey: strin
   const work = (async () => {
     const config = SPORT_FEEDS[sport];
     const url = new URL(`${PROPLINE_BASE}/sports/${config.key}/odds`);
-    const markets=(book==='fanduel'?sportsbookMarkets(sport):[...Object.keys(projectionStats[sport]),...researchMarkets[sport]]).join(',');
+    const markets=requestedBoardMarkets(sport,book).join(',');
     // Bulk odds returns the full event array. Alternate lines ride their base market.
     url.search = new URLSearchParams({ markets, bookmakers: book==='fanduel'?BOOKS.join(','):'prizepicks,underdog', max_age: '1800' }).toString();
     const response = await meteredFetch(getDb(),'propline',key,fetch,Date.now,true)(url, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error' });
@@ -151,7 +152,8 @@ async function handle(request: NextRequest, refreshRequested: boolean) {
       legacyCooldownAudit:key?legacyPropLineAudit(getDb(),key):null,
       quotaBudget: key?providerBudget(getDb(),'propline',key):null,
       archive:archived,cacheOnly:oddsCacheOnly(),manualRefreshEnabled:!!key,keyConfigured:!!key,
-      ...browse,pickCount: slate.picks.length, slateLabel:slate.label, games:slate.games, dates:slate.dates, diagnostics,
+      ...browse,offeredQuotes:active?offeredQuotes(snapshot?.data,sport,book,generationTime,slate.picks):[],
+      missingMarkets:snapshot?.missingMarkets??[],...(book==='fanduel'?{sportsbookPicks:slate.picks}:{}),pickCount: slate.picks.length, slateLabel:slate.label, games:slate.games, dates:slate.dates, diagnostics,
       selectionReason:slate.reason, researchOnly, options: options.map(option=>({
         ...option,
         ...(option.missing&&{missing:slate.reason??(slate.label?`${option.missing} Only selections from ${slate.label} are eligible for this batch.`:option.missing)}),
