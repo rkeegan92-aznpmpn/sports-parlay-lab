@@ -14,6 +14,7 @@ const pendingReasons:Record<string,string>={
   'awaiting-final-result':'Waiting for a verified final result.',
   'awaiting-kickoff':'Game has not started.',
   'event-not-final':'Game is not final yet.',
+  'public-result-fetch-failed':'Could not retrieve the public result. Check again to retry.',
   'final-result-unavailable':'No verified final result is available.',
   'result-event-identity-mismatch':'Result did not match the saved game.',
   'final-stat-unavailable-or-unverified':'Final player statistic is missing or unverified.',
@@ -31,7 +32,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
   const endpoint=`/api/sports/paper?sport=${sport}&book=${book}`;
   useEffect(()=>{
     const controller=new AbortController();
-    const load=()=>void fetch(endpoint,{signal:controller.signal}).then(async response=>{
+    const load=()=>void fetch(endpoint,{signal:controller.signal,cache:'no-store'}).then(async response=>{
       if(!response.ok)throw new Error();
       const result=await response.json() as History;
       if(controller.signal.aborted)return;
@@ -41,7 +42,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
     return ()=>controller.abort();
   },[endpoint,version]);
   useEffect(()=>{
-    if(book==='fanduel'||!history?.wagers.some(wager=>!wager.finalized))return;
+    if(busy||!history?.wagers.some(wager=>!wager.finalized))return;
     const controller=new AbortController();
     const timer=setInterval(()=>void fetch(endpoint,{signal:controller.signal}).then(async response=>{
       if(!response.ok)return;
@@ -52,7 +53,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
         wagers:previous.wagers.map(wager=>byId.get(wager.id)??wager)});
     }).catch(()=>{}),30_000);
     return ()=>{clearInterval(timer);controller.abort();};
-  },[endpoint,book,history]);
+  },[endpoint,book,history,busy]);
 
   async function check(action:'grade'|'more'){
     setBusy(true);
@@ -72,7 +73,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
   return <section id="paper-ticket-history" aria-label={`${sport} paper history`} className="rounded-lg border p-5 space-y-3">
     <h2 className="text-xl font-semibold">{book==='fanduel'?sport:`${sport} ${bookNames[book]}`} paper tickets</h2>
     {history&&<p>Shared virtual funds available {money(history.availableCents)} · Stake per ticket {money(history.stakeCents)}</p>}
-    <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('grade')}>Check paper results</button>
+    <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('grade')}>{busy?'Checking…':'Check paper results'}</button>
     {status&&<p role="status">{status}</p>}
     {history?.wagers.length===0&&<p>No saved {sport} paper tickets.</p>}
     {history?.wagers.map(wager=><article key={wager.id} className="rounded border p-3">

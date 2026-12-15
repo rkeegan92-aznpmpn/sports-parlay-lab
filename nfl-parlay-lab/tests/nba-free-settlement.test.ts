@@ -114,3 +114,46 @@ test('NBA paper wagers on all three books settle from free ESPN final data witho
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM paper_ledger WHERE kind='settlement'").get() as {n:number}).n,3);
   }finally{db.close();}
 });
+
+test('NBA public results recover from a transient schedule failure; a persistent outage never invents or erases grades',async()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    recordPaperWager(db,{key:'retry-NBA',season:2026,week:0,date:'2026-12-10'},
+      'Safer','nba','manual',start-60000,16,picks,{book:'fanduel',mode:'standard'},picks.map(pendingSportsGrade));
+    const at=start+4*3600000;
+    let requests=0,mode='denied',failed=false;
+    const fixture:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));
+      assert.ok(['site.api.espn.com','site.web.api.espn.com'].includes(url.hostname));
+      assert.equal(init?.cache,'no-store');
+      assert.equal(new Headers(init?.headers).has('X-API-Key'),false);
+      requests++;
+      const schedule=url.pathname.endsWith('/scoreboard');
+      if(mode==='denied')return new Response(null,{status:403});
+      if(mode==='broken'&&!schedule)return new Response('unreadable private response');
+      if(schedule&&!failed){failed=true;return new Response(null,{status:503});}
+      return Response.json(schedule?scoreboard:summary);
+    };
+    const check=(now:number)=>gradeSportsWagers(db,fixture,now,'','NBA','fanduel');
+    assert.match((await check(at)).providerErrors.join(' '),/scoreboard: access denied/);
+    assert.equal(requests,1);
+    assert.ok(sportsPaperHistory(db,'NBA').wagers[0].grades.every(g=>g.status==='pending'&&g.actual===null));
+    mode='recover';requests=0;
+    assert.deepEqual((await check(at+1000)).providerErrors,[]);
+    assert.equal(requests,3);
+    reconcilePaperLedger(db,at+1000);
+    const before=sportsPaperHistory(db,'NBA');
+    assert.equal(before.wagers[0].status,'win');
+    mode='broken';requests=0;
+    const late=at+20*60000;
+    const errors=(await check(late)).providerErrors.join(' ');
+    assert.match(errors,/box score: invalid response/);
+    assert.doesNotMatch(errors,/private response/);
+    assert.equal(requests,3);
+    reconcilePaperLedger(db,late);
+    const after=sportsPaperHistory(db,'NBA');
+    assert.deepEqual(after.wagers[0].grades,before.wagers[0].grades);
+    assert.equal(after.availableCents,before.availableCents);
+  }finally{db.close();}
+});
