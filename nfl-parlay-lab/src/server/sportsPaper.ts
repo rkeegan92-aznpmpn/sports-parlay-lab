@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type Database from 'better-sqlite3';
-import {canAddProjection,hasDifferentTeams,slateCacheKey,slateOptions,slatePicks,type Pick,type Book} from '../lib/sports/slate.ts';
+import {canAddProjection,canAddSportsbookPick,hasDifferentTeams,slateCacheKey,slateOptions,slatePicks,type Pick,type Book} from '../lib/sports/slate.ts';
 import {PAPER_STRATEGIES,type PaperOutcome,type PaperStrategy} from '../lib/paper.ts';
 import {DFS_PAYOUT_VERSION,dfsMultiplier,type EntryMode} from '../lib/sports/dfs.ts';
 import {PaperError,recordPaperWager,paperStakeCents} from './paper.ts';
@@ -29,7 +29,7 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     const select=db.prepare('SELECT value FROM cache WHERE key=?');
     const row=(select.get(slateCacheKey(sport,book))??select.get(slateCacheKey(sport,'fanduel'))) as {value:string}|undefined;
     const snapshot=row ? JSON.parse(row.value) as {data:unknown;fetchedAt:string} : null;
-    if(book!=='fanduel'&&(!snapshot||!(Math.abs(now-Date.parse(snapshot.fetchedAt))<1_800_000))) {
+    if((book!=='fanduel'||selection)&&(!snapshot||!(now-Date.parse(snapshot.fetchedAt)>=0&&now-Date.parse(snapshot.fetchedAt)<1_800_000))) {
       throw new PaperError('The projection snapshot has expired.');
     }
     const resolvePlayer=sport==='NBA'&&book!=='fanduel'?nbaProjectionResolver(db,now):undefined;
@@ -38,7 +38,17 @@ export function saveSportsWager(db: Db,sport: PaperSport,label: string,count: nu
     if(slate.reason)throw new PaperError(slate.reason);
     const picks=slate.picks;
     let option:SnapshotOption|undefined;
-    if(selection&&book!=='fanduel'){
+    if(selection&&book==='fanduel'){
+      const byKey=new Map(picks.map(p=>[p.key,p]));const legs:Pick[]=[];
+      const singleGame=new Set(picks.map(p=>p.event)).size===1;
+      for(const key of [...selection].sort()){
+        const pick=byKey.get(key);
+        if(!pick||!canAddSportsbookPick(legs,pick,sport,count,singleGame))throw new PaperError('Choose current eligible sportsbook selections with distinct players and permitted event limits.');
+        legs.push(pick);
+      }
+      if(legs.length!==count)throw new PaperError('Choose the requested number of current picks.');
+      option={label,legs,theoreticalDecimal:legs.reduce((v,p)=>v*p.decimal,1),baseMultiplier:null,missing:null};
+    }else if(selection&&book!=='fanduel'){
       const byKey=new Map(picks.map(pick=>[pick.key,pick]));
       const legs:Pick[]=[];
       for(const key of [...selection].sort()){

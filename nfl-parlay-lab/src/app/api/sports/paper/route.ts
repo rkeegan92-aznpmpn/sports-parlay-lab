@@ -41,8 +41,8 @@ export async function POST(request:Request) {
         !(window==='week'||sport==='NFL'&&NFL_WINDOWS.includes(window)) ||
         !BOOKS.includes(book)||!ENTRY_MODES.includes(mode)||!acceptsEntryCount(book,mode,count))return error('Choose a current paper option for this book and format.');
     if(selection!==undefined){
-      if(book==='fanduel'||strategy!==undefined||optionId!==undefined||!Array.isArray(selection)||selection.length!==count||
-        !selection.every(key=>typeof key==='string'&&key.length>0&&key.length<=768)||new Set(selection).size!==count)return error('Invalid projection selection.');
+      if(strategy!==undefined||optionId!==undefined||!Array.isArray(selection)||selection.length!==count||
+        !selection.every(key=>typeof key==='string'&&key.length>0&&key.length<=768)||new Set(selection).size!==count)return error('Invalid paper selection.');
       return NextResponse.json(saveSportsWager(db,sport,'Custom entry',count,'',Date.now(),book,mode,selection,window,games));
     }
     if(

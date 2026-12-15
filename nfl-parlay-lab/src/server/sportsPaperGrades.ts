@@ -8,7 +8,7 @@ import {DFS_PAYOUT_VERSION,acceptsEntryCount,dfsMultiplier,type EntryMode} from 
 import type { LegGrade } from './savedGrades.ts';
 import { PROPLINE_BASE } from './propline.ts';
 import {projectionStats} from '../lib/sports/projectionMarkets.ts';
-import {loadSchedule,loadFinalStats,scheduledKickoff,statOf,supportsStatMarket,type StatGame} from '../lib/providers/stats.ts';
+import {loadSchedule,loadFinalStats,scheduledKickoff,statOf,supportsStatMarket,verifiedFanDuelAnytimeTd,type StatGame} from '../lib/providers/stats.ts';
 import {TEAM_ABBR,currentSeason} from '../lib/service.ts';
 import {ESPN_LONGEST_MARKETS,verifiedEspnLongest} from '../lib/providers/espnLongest.ts';
 import {supportsEspnNbaMarket,verifiedEspnNbaEvent,verifiedEspnNbaResult} from '../lib/providers/espnNba.ts';
@@ -18,12 +18,6 @@ export type PaperSport = FeedSport;
 export const isPaperSport = (value: unknown): value is PaperSport => typeof value === 'string' && Object.hasOwn(SPORT_FEEDS,value);
 // The existing NFL collector owns the legacy 'nfl' ticket format.
 export const snapshotPaperSport = (sport:PaperSport) => sport==='NFL'?'nfl-snapshot':sport.toLowerCase();
-const statKeys: Record<string, string> = {
-  player_pass_yds:'passing_yards', player_rush_yds:'rushing_yards', player_reception_yds:'receiving_yards',
-  player_points:'points', player_rebounds:'rebounds', player_assists:'assists', player_threes:'threes',
-  batter_hits:'hits', batter_total_bases:'total_bases', batter_home_runs:'home_runs', pitcher_strikeouts:'strikeouts',
-  player_significant_strikes:'significant_strikes',player_takedowns:'takedowns',
-};
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 const name = (value: unknown) => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'') : '';
 const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -69,9 +63,13 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
     const distance = stat('went_distance', row => !row.player_name);
     if (completed !== null && completed<=5 && leg.line !== null &&
         (!Number.isInteger(completed) || distance === 1 || leg.line < completed || leg.line > completed + 1)) actual = completed;
-  } else if (Object.hasOwn(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport], leg.market)) {
+  } else if (sport==='NFL'&&leg.market==='player_anytime_td') {
+    // PropLine documents anytime_td from rushing + receiving only; FanDuel also counts kickoff/punt return scores.
+    // Do not use a narrower cached statistic to declare a losing scorer leg. Free final NFL evidence handles this.
+    return {...pending,reason:'final-stat-unavailable-or-unverified'};
+  } else if (Object.hasOwn(projectionStats[sport], leg.market)) {
     const matchingPlayer = (row: Record<string, unknown>) => name(row.player_name) === name(leg.player) && (!leg.playerId || row.player_id === leg.playerId);
-    const statKey=(book==='fanduel'&&sport==='NFL'?statKeys:projectionStats[sport])[leg.market];
+    const statKey=projectionStats[sport][leg.market];
     if(sport==='NBA'&&statKey==='blocks_steals'){
       const blocks=stat('blocks',matchingPlayer),steals=stat('steals',matchingPlayer);
       if(blocks!==null&&steals!==null)actual=blocks+steals;
@@ -212,13 +210,19 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         if(!freeStats.has(season))freeStats.set(season,loadFinalStats(season,schedule,f));
         const team=leg.team?TEAM_ABBR[leg.team]:undefined;
         if(leg.team&&!team)return pending;
+        const statMarket=leg.market==='player_reception_tds'?'player_receiving_tds':leg.market;
         const players=(await freeStats.get(season)!).filter(row=>row.completed&&row.gameId===game.game_id&&row.playerId&&
           name(row.name)===name(leg.player)&&(!team||canonical(row.team)===canonical(team))&&
           [canonical(home),canonical(away)].includes(canonical(row.team))&&
           canonical(row.opp)===(canonical(row.team)===canonical(home)?canonical(away):canonical(home))&&
-          row.availableMarkets?.includes(leg.market)&&supportsStatMarket(row,leg.market)&&!row.participationConflict);
+          row.availableMarkets?.includes(statMarket)&&supportsStatMarket(row,statMarket)&&!row.participationConflict);
         if(players.length!==1)return {...pending,reason:'free-player-stat-unverified'};
-        actual=statOf(players[0],leg.market);
+        if(leg.market==='player_anytime_td'){
+          if(leg.side!=='Yes'||leg.line!==null)return {...pending,reason:'free-player-stat-unverified'};
+          const touchdowns=verifiedFanDuelAnytimeTd(players[0]);
+          if(touchdowns===undefined)return {...pending,reason:'free-player-stat-unverified'};
+          actual=touchdowns;
+        }else actual=statOf(players[0],statMarket);
       }
       if(!Number.isFinite(actual))return pending;
       const proof={resultSource,resultGameId:leg.event,resultDate:leg.kickoff,identityMethod};
