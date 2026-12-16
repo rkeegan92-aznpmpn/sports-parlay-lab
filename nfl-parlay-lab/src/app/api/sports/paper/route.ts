@@ -31,7 +31,8 @@ export async function POST(request:Request) {
     const db=getDb();
     if(action==='grade'){
       if(Object.keys(body).some(k=>!['sport','action','book'].includes(k))||!BOOKS.includes(book))return error('Invalid grading request.');
-      const now=Date.now(),grading=await gradeSportsWagers(db,fetch,now,'',sport,body.book);
+      const useStatsQuota=sport==='NBA'||sport==='MMA';
+      const now=Date.now(),grading=await gradeSportsWagers(db,fetch,now,useStatsQuota?process.env.PROPLINE_API_KEY?.trim()??'':'',sport,body.book,useStatsQuota);
       reconcilePaperLedger(db,now);
       return NextResponse.json({...sportsPaperHistory(db,sport,undefined,body.book),grading});
     }

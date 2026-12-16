@@ -110,6 +110,54 @@ test('MMA all-book paper wagers settle from free final UFC stats and reconcile l
   }finally{db.close();}
 });
 
+test('Opaque event IDs: MMA all-book paper wagers settle from free final UFC stats and reconcile ledger once',async()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const opaquePicks=picks.map(p=>({...p,event:'provider-event-'+p.event}));
+    for(const book of ['fanduel','prizepicks','underdog'] as const){
+      recordPaperWager(db,{key:'mma-'+book,season:2026,week:0,date:'2026-12-12'},'Safer','mma','manual',start-60000,16,opaquePicks,
+        {book,mode:'standard',payoutVersion:1},opaquePicks.map(pendingSportsGrade));
+    }
+    let calls=0,finished=false;
+    const fixtureFetch:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));calls++;
+      assert.equal(new Headers(init?.headers).has('X-API-Key'),false);
+      if(url.origin==='https://site.api.espn.com'){
+        assert.equal(url.pathname,'/apis/site/v2/sports/mma/ufc/scoreboard');
+        assert.equal(url.searchParams.get('dates'),'20261211-20261212');
+        const data=structuredClone(scoreboard);
+        if(!finished)for(const c of data.events[0].competitions)c.status.type={completed:false,state:'in',name:'STATUS_IN_PROGRESS'};
+        return Response.json(data);
+      }
+      assert.equal(url.origin,'https://site.web.api.espn.com');
+      assert.equal(url.pathname,'/apis/common/v3/sports/mma/ufc/fightcenter/600');
+      return Response.json(summary);
+    };
+    await gradeSportsWagers(db,fixtureFetch,start-1000,'','MMA');assert.equal(calls,0);
+    await gradeSportsWagers(db,fixtureFetch,start+3600000,'','MMA');assert.equal(calls,1);
+    assert.ok(sportsPaperHistory(db,'MMA').wagers.every(w=>w.status==='pending'));
+    finished=true;
+    const finalAt=start+4*3600000;
+    const result=await gradeSportsWagers(db,fixtureFetch,finalAt,'','MMA');
+    assert.deepEqual(result.providerErrors,[]);
+    reconcilePaperLedger(db,finalAt);
+    const history=sportsPaperHistory(db,'MMA');
+    assert.equal(history.wagers.length,3);
+    for(const wager of history.wagers){
+      assert.equal(wager.status,'win');
+      assert.deepEqual(wager.grades.map(g=>g.actual),[27,3,29,3]);
+      assert.ok(wager.grades.every(g=>g.resultSource==='espn'));
+    }
+    assert.equal(calls,3);
+    await gradeSportsWagers(db,fixtureFetch,finalAt+1000,'','MMA');
+    reconcilePaperLedger(db,finalAt+1000);
+    assert.equal(calls,3);
+    assert.equal(sportsPaperHistory(db,'MMA').availableCents,history.availableCents);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM paper_ledger WHERE kind='settlement'").get() as {n:number}).n,3);
+  }finally{db.close();}
+});
+
 test('MMA public results recover from a transient detail failure; a persistent outage never invents or erases grades',async()=>{
   const db=new Database(':memory:');
   try{

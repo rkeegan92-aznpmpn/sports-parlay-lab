@@ -1,6 +1,7 @@
 import {publicResultLoader,explainResultFailure} from './publicResults.ts';
 import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
+import {takeRequestSlot} from './requestSecurity.ts';
 import type Database from 'better-sqlite3';
 import { SPORT_FEEDS, type FeedSport, type Pick, type Book } from '../lib/sports/slate.ts';
 import { contractHit, contractPush } from '../lib/propMarkets.ts';
@@ -158,12 +159,18 @@ function mlbGameId(body:unknown,leg:Pick):number|undefined {
   if(matches.length===1&&typeof id==='number'&&Number.isSafeInteger(id)&&id>0)return id;
 }
 
-export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, now: number, key = process.env.PROPLINE_API_KEY?.trim(), selectedSport?:PaperSport,selectedBook?:Book) {
+export const PAPER_STATS_DAILY_LIMIT=20;
+const PAPER_STATS_CHECK_LIMIT=10;
+const DAY_MS=86_400_000;
+const PAPER_STATS_BUCKET='paper:propline-final-stats';
+
+export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, now: number, key = process.env.PROPLINE_API_KEY?.trim(), selectedSport?:PaperSport,selectedBook?:Book,allowStatsQuota=false) {
+  let statsAttempts=0;
   const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,w.ticket_json,g.legs_json AS previous
     FROM paper_wagers w JOIN paper_ticket_grades g ON w.id=g.ticket_id
     WHERE w.sport IN ('nfl-snapshot','nba','mlb','mma') AND (? IS NULL OR w.sport=?)
       AND (? IS NULL OR COALESCE(json_extract(w.ticket_json,'$.book'),'fanduel')=?)
-      AND (g.finalized=0 OR w.created_at>=?)`)
+      AND (g.finalized=0 OR w.created_at>=?) ORDER BY w.created_at,w.id`)
     .all(selectedSport?snapshotPaperSport(selectedSport):null,selectedSport?snapshotPaperSport(selectedSport):null,
       selectedBook??null,selectedBook??null,selectedSport?0:now-7*86400000) as {
       id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;
@@ -291,15 +298,27 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
   for (const row of rows) {
     const sport = row.sport==='nfl-snapshot'?'NFL':row.sport.toUpperCase();
     if (!isPaperSport(sport)) continue;
+    const quotaStats=allowStatsQuota&&(sport==='NBA'||sport==='MMA');
     const legs = JSON.parse(row.legs_json) as Pick[];
     const terms=JSON.parse(row.ticket_json) as SportsPaperTerms;
     if (!legs.some(leg => Date.parse(leg.kickoff) < now)) continue;
     const previous = JSON.parse(row.previous) as LegGrade[];
     const grades: LegGrade[] = [];
     for (const [index,leg] of legs.entries()) {
-      if (!(Date.parse(leg.kickoff) < now) || !/^\d+$/.test(leg.event)) {
+      if(quotaStats&&previous[index]&&previous[index].status!=='pending'){grades.push(previous[index]);continue;}
+      const startedAlready=Date.parse(leg.kickoff)<now;
+      const numericEvent=/^\d+$/.test(leg.event);
+      if (!startedAlready || !numericEvent) {
         const prior=previous[index];
-        grades.push(prior && prior.status!=='pending' ? prior : {...pendingSportsGrade(leg),reason:Date.parse(leg.kickoff)>=now?'awaiting-kickoff':'unsupported-or-invalid-event-id'});
+        // PropLine's stats URL requires a numeric event ID. Public result adapters
+        // independently match the saved game/fighter pair and date, so opaque
+        // provider IDs accepted at ticket creation need not block those lookups.
+        const publicMatch=startedAlready&&typeof leg.event==='string'&&leg.event.trim().length>0&&
+          ((sport==='NBA'&&leg.sportKey===SPORT_FEEDS.NBA.key&&supportsEspnNbaMarket(leg.market))||
+           (sport==='MMA'&&isEspnMmaSport(leg.sportKey)&&supportsEspnMmaMarket(leg.market)));
+        const grade=publicMatch?(sport==='NBA'?await freeNbaGrade(leg):await freeMmaGrade(leg)):
+          {...pendingSportsGrade(leg),reason:Date.parse(leg.kickoff)>=now?'awaiting-kickoff':'unsupported-or-invalid-event-id'};
+        grades.push(prior&&prior.status!=='pending'&&grade.status==='pending'?prior:grade);
         continue;
       }
       const cacheKey = `sports-paper-stats:v1:${sport}:${leg.event}`;
@@ -307,16 +326,27 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         const cached = db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
         let result: unknown = cached ? JSON.parse(cached.value) : null;
         const terminal=['final','cancelled'].includes(String(object(result).status));
-        const ttl=terminal&&!selectedSport ? 6*3600_000 : 15*60_000;
-        if (key && !oddsCacheOnly() && !paused && (!cached || now-cached.fetched_at >= ttl)) {
+        const ttl=quotaStats?(terminal?6*3600_000:60*60_000):terminal&&!selectedSport ? 6*3600_000 : 15*60_000;
+        if (key && (!oddsCacheOnly()||quotaStats) && !paused && (!cached || now-cached.fetched_at >= ttl)) {
           try {
+            if(quotaStats){
+              // Shared durable daily cap across manual checks, books and the collector.
+              // Do not spend quota on live or recently started events.
+              if(now-Date.parse(leg.kickoff)<3*3600_000){results.set(cacheKey,result);}
+              else if(statsAttempts>=PAPER_STATS_CHECK_LIMIT||db.transaction(()=>takeRequestSlot(db,PAPER_STATS_BUCKET,PAPER_STATS_DAILY_LIMIT,DAY_MS,now)).immediate()!==null){
+                providerErrors.add('Daily or per-check PropLine results allowance reached. Remaining picks will be checked later.');
+                results.set(cacheKey,result);
+              }else statsAttempts++;
+            }
+            if(!results.has(cacheKey)){
             const url = `${PROPLINE_BASE}/sports/${SPORT_FEEDS[sport].key}/events/${leg.event}/stats`;
-            const response = await meteredFetch(db,'propline',key,f,()=>now)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
+            const response = await meteredFetch(db,'propline',key,f,()=>now,quotaStats)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
             if (response.status === 429 || response.status === 401 || response.status === 403) paused = true;
             if (!response.ok && response.status !== 404) throw new Error('PropLine stats unavailable');
             result = response.ok ? await response.json() : null;
             if (JSON.stringify(result).includes(key)) throw new Error('Unsafe response');
             db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at').run(cacheKey,JSON.stringify(result),now);
+            }
           } catch {
             paused = true;
             result = cached ? JSON.parse(cached.value) : null;
@@ -355,8 +385,10 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       }
       let grade = gradeSportsLeg(leg,sport,result,terms.book,started);
       if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
-      if(sport==='NBA'&&grade.status==='pending')grade=await freeNbaGrade(leg);
-      if(sport==='MMA'&&grade.status==='pending')grade=await freeMmaGrade(leg);
+      // With the approved PropLine allowance, do not retry the blocked ESPN
+      // scoreboard for numeric provider IDs. Leave unavailable stats pending.
+      if(sport==='NBA'&&grade.status==='pending'&&(!quotaStats||!key))grade=await freeNbaGrade(leg);
+      if(sport==='MMA'&&grade.status==='pending'&&(!quotaStats||!key))grade=await freeMmaGrade(leg);
       grades.push(grade.status==='pending' && previous[index]?.status!=='pending' ? previous[index] ?? grade : grade);
     }
     const outcome = sportsPaperReturn(legs,grades,row.stake_cents,terms);
@@ -371,5 +403,5 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
     }).immediate();
     checked++;
   }
-  return {checked,providerErrors:[...providerErrors]};
+  return {checked,providerErrors:[...providerErrors],...(allowStatsQuota?{statsRequestsAttempted:statsAttempts}:{})};
 }
