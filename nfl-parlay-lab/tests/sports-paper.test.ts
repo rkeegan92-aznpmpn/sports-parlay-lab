@@ -200,6 +200,10 @@ test('final results require matching events, unique player evidence and sufficie
     const stat={player_name:leg.player,player_id:leg.playerId,stat_type:'points',stat_value:35};
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'in_progress',stats:[stat]}).status,'pending');
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,commence_time:new Date(now).toISOString(),status:'final',stats:[stat]}).status,'pending');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,commence_time:new Date(now).toISOString(),status:'final',stats:[stat]}).reason,'result-start-time-mismatch');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,id:'wrong',status:'final',stats:[stat]}).reason,'result-event-id-mismatch');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,sport_key:'wrong',status:'final',stats:[stat]}).reason,'result-sport-mismatch');
+    assert.equal(gradeSportsLeg(leg,'NBA',{...event,home_team:'wrong',status:'final',stats:[stat]}).reason,'result-participants-mismatch');
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[stat,stat]}).status,'pending');
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[{...stat,player_id:'wrong'}]}).status,'pending');
     assert.equal(gradeSportsLeg(leg,'NBA',{...event,status:'final',stats:[{...stat,stat_type:'minutes',stat_value:0}]}).status,'void');
@@ -388,5 +392,39 @@ test('approved NBA/MMA stats share a durable daily allowance, default cache-only
     assert.equal(metered,32);
     assert.equal(publicCalls,initialPublicCalls);
     assert.equal(sportsPaperHistory(db,'MMA').availableCents,balance);
+  }finally{db.close();if(old===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=old;}
+});
+
+
+test('missing PropLine results cannot starve never-checked events after retry TTL; deferred reasons are explicit',async()=>{
+  const old=process.env.PARLAY_CACHE_ONLY;
+  process.env.PARLAY_CACHE_ONLY='1';
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const {data}=fixture(db,'NBA',-110,4);
+    const options=slateOptions(slatePicks(data,'NBA','fanduel',now),'NBA','fanduel',4);
+    for(const option of options)saveSportsWager(db,'NBA',option.label,4,sportsPaperOptionId('NBA',option),now);
+    const calls:string[]=[];
+    const mock:typeof fetch=async input=>{
+      const url=new URL(String(input));
+      assert.equal(url.origin,'https://api.prop-line.com');
+      calls.push(url.pathname);
+      return new Response(null,{status:404});
+    };
+    const finalAt=now+5*3600000;
+    await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','NBA','fanduel',true);
+    assert.equal(calls.length,10);
+    const reasons=sportsPaperHistory(db,'NBA').wagers.flatMap(w=>w.grades.map(g=>g.reason));
+    assert.ok(reasons.includes('propline-no-final-returned'));
+    assert.ok(reasons.includes('propline-results-deferred'));
+    const first=new Set(calls);
+    await gradeSportsWagers(db,mock,finalAt+3600_001,'fixture-only-key','NBA','fanduel',true);
+    assert.equal(calls.length,20);
+    assert.equal(calls.slice(10).filter(path=>!first.has(path)).length,6);
+    assert.equal(new Set(calls).size,16);
+    assert.ok(sportsPaperHistory(db,'NBA').wagers.every(w=>w.status==='pending'));
+    reconcilePaperLedger(db,finalAt+3600_001);
+    assert.equal(sportsPaperHistory(db,'NBA').availableCents,96000);
   }finally{db.close();if(old===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=old;}
 });
