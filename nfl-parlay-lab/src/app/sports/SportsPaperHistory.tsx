@@ -74,6 +74,7 @@ export function SportsPaperHistory({sport,book,version}:{sport:PaperSport;book:B
     <h2 className="text-xl font-semibold">{book==='fanduel'?sport:`${sport} ${bookNames[book]}`} paper tickets</h2>
     {history&&<p>Shared virtual funds available {money(history.availableCents)} · Stake per ticket {money(history.stakeCents)}</p>}
     <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={()=>void check('grade')}>{busy?'Checking…':'Check paper results'}</button>
+    {(sport==='NBA'||sport==='MMA')&&<p className="text-sm text-slate-400">Final-stat checks use the approved PropLine allowance (up to 20 results requests per day shared across NBA and MMA). No odds refresh.</p>}
     {status&&<p role="status">{status}</p>}
     {history?.wagers.length===0&&<p>No saved {sport} paper tickets.</p>}
     {history?.wagers.map(wager=><article key={wager.id} className="rounded border p-3">

@@ -327,3 +327,66 @@ test('Sunday paper saves honor Eastern kickoff dates and retry without debiting 
     assert.equal(sportsPaperHistory(db,'NFL').availableCents,99000);
   }finally{db.close();}
 });
+
+test('approved NBA/MMA stats share a durable daily allowance, default cache-only stays unchanged, and rechecks do not recharge settled tickets',async()=>{
+  const old=process.env.PARLAY_CACHE_ONLY;
+  process.env.PARLAY_CACHE_ONLY='1';
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    const finalByUrl=new Map<string,unknown>();
+    for(const sport of ['NBA','MMA'] as const){
+      const {data}=fixture(db,sport,-110,4);
+      const options=slateOptions(slatePicks(data,sport,'fanduel',now),sport,'fanduel',4);
+      for(const option of options){
+        saveSportsWager(db,sport,option.label,4,sportsPaperOptionId(sport,option),now);
+        for(const leg of option.legs){
+          const event=data.find(row=>row.id===leg.event)!;
+          const stats=sport==='MMA'?[{stat_type:'fight_winner',player_name:event.home_team,stat_value:1}]:
+            [{stat_type:'points',player_name:leg.player,player_id:leg.playerId,stat_value:4}];
+          finalByUrl.set(`/v1/sports/${SPORT_FEEDS[sport].key}/events/${event.id}/stats`,{...event,status:'final',stats});
+        }
+      }
+    }
+    let metered=0,publicCalls=0;
+    const mock:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));
+      if(url.origin!=='https://api.prop-line.com'){publicCalls++;return new Response(null,{status:403});}
+      assert.equal(new Headers(init?.headers).get('X-API-Key'),'fixture-only-key');
+      assert.ok(finalByUrl.has(url.pathname));
+      metered++;
+      return Response.json(finalByUrl.get(url.pathname));
+    };
+    const finalAt=now+5*3600000;
+    await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','NBA','fanduel');
+    await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','MMA','fanduel');
+    assert.equal(metered,0);
+    const initialPublicCalls=publicCalls;
+    await gradeSportsWagers(db,mock,now+3600_000+1,'fixture-only-key','NBA','fanduel',true);
+    assert.equal(metered,0);
+    await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','NBA','fanduel',true);
+    assert.equal(metered,10);
+    await gradeSportsWagers(db,mock,finalAt+1000,'fixture-only-key','NBA','fanduel',true);
+    assert.equal(metered,16);
+    reconcilePaperLedger(db,finalAt+1000);
+    assert.ok(sportsPaperHistory(db,'NBA').wagers.every(w=>w.status==='win'));
+    await gradeSportsWagers(db,mock,finalAt+2000,'fixture-only-key',undefined,undefined,true);
+    assert.equal(metered,20);
+    await gradeSportsWagers(db,mock,finalAt+3000,'fixture-only-key','MMA','fanduel',true);
+    assert.equal(metered,20);
+    assert.ok(sportsPaperHistory(db,'MMA').wagers.some(w=>!w.finalized));
+    const nextDay=finalAt+86400_000;
+    await gradeSportsWagers(db,mock,nextDay,'fixture-only-key',undefined,undefined,true);
+    assert.equal(metered,30);
+    await gradeSportsWagers(db,mock,nextDay+1000,'fixture-only-key','MMA','fanduel',true);
+    assert.equal(metered,32);
+    reconcilePaperLedger(db,nextDay+1000);
+    assert.ok(sportsPaperHistory(db,'MMA').wagers.every(w=>w.status==='win'));
+    const balance=sportsPaperHistory(db,'MMA').availableCents;
+    await gradeSportsWagers(db,mock,nextDay+2000,'fixture-only-key',undefined,undefined,true);
+    reconcilePaperLedger(db,nextDay+2000);
+    assert.equal(metered,32);
+    assert.equal(publicCalls,initialPublicCalls);
+    assert.equal(sportsPaperHistory(db,'MMA').availableCents,balance);
+  }finally{db.close();if(old===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=old;}
+});

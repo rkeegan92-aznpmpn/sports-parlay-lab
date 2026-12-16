@@ -132,7 +132,7 @@ export function reconcilePaperLedger(db:Db,now=Date.now()){
  }
 }
 export async function gradePaperWagers(db:Db,f:typeof fetch=fetch,now=Date.now()){
- const [nfl,sports]=await Promise.allSettled([gradeSavedTickets(db,f,now,{store:'paper',recheckFinalized:true}),gradeSportsWagers(db,f,now)]);
+ const [nfl,sports]=await Promise.allSettled([gradeSavedTickets(db,f,now,{store:'paper',recheckFinalized:true}),gradeSportsWagers(db,f,now,undefined,undefined,undefined,true)]);
  reconcilePaperLedger(db,now);
  return {checked:[nfl,sports].reduce((sum,r)=>sum+(r.status==='fulfilled'?r.value.checked:0),0),providerErrors:[...new Set([nfl,sports].flatMap(r=>r.status==='fulfilled'?r.value.providerErrors:['Paper result checks could not be completed.']))]};
 }
