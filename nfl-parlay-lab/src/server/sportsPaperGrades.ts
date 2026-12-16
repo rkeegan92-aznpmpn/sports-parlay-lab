@@ -34,9 +34,10 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
   const pending = pendingSportsGrade(leg);
   if (body == null) return {...pending, reason:'final-result-unavailable'};
   const result = object(body);
-  if (String(result.id) !== leg.event || result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key) ||
-      name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away) ||
-      typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return {...pending,reason:'result-event-identity-mismatch'};
+  if (String(result.id) !== leg.event) return {...pending,reason:'result-event-id-mismatch'};
+  if (result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key)) return {...pending,reason:'result-sport-mismatch'};
+  if (name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away)) return {...pending,reason:'result-participants-mismatch'};
+  if (typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return {...pending,reason:'result-start-time-mismatch'};
   const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff};
   if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
   if (result.status !== 'final') return {...pending,reason:'event-not-final'};
@@ -176,6 +177,28 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;
     }[];
   const results = new Map<string, unknown>();
+  const deferred = new Map<string,string>();
+  // Prefer never-checked events, then the oldest cache entries. A repeatedly
+  // unavailable old result must not monopolize the shared NBA/MMA quota.
+  const quotaCandidates=new Map<string,number>();
+  if(allowStatsQuota&&key){
+    const readCache=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?');
+    for(const row of rows){
+      const sport=row.sport.toUpperCase();
+      if(sport!=='NBA'&&sport!=='MMA')continue;
+      const legs=JSON.parse(row.legs_json) as Pick[], previous=JSON.parse(row.previous) as LegGrade[];
+      for(const [index,leg] of legs.entries()){
+        if(previous[index]&&previous[index].status!=='pending'||!/^\d+$/.test(leg.event)||now-Date.parse(leg.kickoff)<3*3600_000)continue;
+        const cacheKey=`sports-paper-stats:v1:${sport}:${leg.event}`;
+        if(quotaCandidates.has(cacheKey))continue;
+        const cached=readCache.get(cacheKey) as {value:string;fetched_at:number}|undefined;
+        const terminal=cached&&['final','cancelled'].includes(String(object(JSON.parse(cached.value)).status));
+        if(!cached||now-cached.fetched_at>=(terminal?6*3600_000:60*60_000))
+          quotaCandidates.set(cacheKey,cached?.fetched_at??-Infinity);
+      }
+    }
+  }
+  const quotaPriority=new Set([...quotaCandidates].sort((a,b)=>a[1]-b[1]).slice(0,PAPER_STATS_CHECK_LIMIT).map(([k])=>k));
   let freeSchedule:Promise<Record<string,string>[]>|undefined;
   const freeStats=new Map<number,Promise<StatGame[]>>();
   const freeSummaries=new Map<string,Promise<unknown>>();
@@ -332,9 +355,10 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             if(quotaStats){
               // Shared durable daily cap across manual checks, books and the collector.
               // Do not spend quota on live or recently started events.
-              if(now-Date.parse(leg.kickoff)<3*3600_000){results.set(cacheKey,result);}
-              else if(statsAttempts>=PAPER_STATS_CHECK_LIMIT||db.transaction(()=>takeRequestSlot(db,PAPER_STATS_BUCKET,PAPER_STATS_DAILY_LIMIT,DAY_MS,now)).immediate()!==null){
+              if(now-Date.parse(leg.kickoff)<3*3600_000){deferred.set(cacheKey,'propline-recent-start');results.set(cacheKey,result);}
+              else if(!quotaPriority.has(cacheKey)||statsAttempts>=PAPER_STATS_CHECK_LIMIT||db.transaction(()=>takeRequestSlot(db,PAPER_STATS_BUCKET,PAPER_STATS_DAILY_LIMIT,DAY_MS,now)).immediate()!==null){
                 providerErrors.add('Daily or per-check PropLine results allowance reached. Remaining picks will be checked later.');
+                deferred.set(cacheKey,'propline-results-deferred');
                 results.set(cacheKey,result);
               }else statsAttempts++;
             }
@@ -351,9 +375,11 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             paused = true;
             result = cached ? JSON.parse(cached.value) : null;
             providerErrors.add('PropLine box scores unavailable. Verified prior paper grades were retained.');
+            if(quotaStats)deferred.set(cacheKey,'propline-results-unavailable');
           }
         } else if (sport!=='NBA' && sport!=='MMA' && oddsCacheOnly() && !cached) providerErrors.add('Sports paper grading is cache-only and no cached result exists. No metered request was made.');
         else if (sport!=='NBA' && sport!=='MMA' && !key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
+        if(quotaStats&&paused&&!cached&&!results.has(cacheKey)&&!deferred.has(cacheKey))deferred.set(cacheKey,'propline-results-deferred');
         results.set(cacheKey,result);
       }
       const result=results.get(cacheKey);
@@ -384,6 +410,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         }
       }
       let grade = gradeSportsLeg(leg,sport,result,terms.book,started);
+      if(quotaStats&&key&&result==null&&grade.status==='pending')grade={...grade,reason:deferred.get(cacheKey)??'propline-no-final-returned'};
       if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
       // With the approved PropLine allowance, do not retry the blocked ESPN
       // scoreboard for numeric provider IDs. Leave unavailable stats pending.
