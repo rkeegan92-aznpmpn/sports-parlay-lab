@@ -214,6 +214,20 @@ test('final results require matching events, unique player evidence and sufficie
     assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:2.25}]}).hit,0);
     assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:2.75}]}).hit,1);
     assert.equal(gradeSportsLeg(fightLeg,'MMA',{...fight,status:'final',stats:[{...completed,stat_value:3}]}).hit,1);
+    const revised=new Date(Date.parse(fightLeg.kickoff)+90*60_000).toISOString();
+    const retimed={...fight,commence_time:revised,status:'final',stats:[{...completed,stat_value:3}]};
+    const grade=gradeSportsLeg(fightLeg,'MMA',retimed,'fanduel',undefined,now);
+    assert.equal(grade.hit,1);
+    assert.equal(grade.resultDate,fightLeg.kickoff);
+    assert.equal(grade.resolvedKickoff,revised);
+    assert.equal(grade.identityMethod,'propline-exact-event-same-day-retiming');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...retimed,id:'another'},'fanduel',undefined,now).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...retimed,away_team:'Other fighter'},'fanduel',undefined,now).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...retimed,commence_time:new Date(Date.parse(fightLeg.kickoff)+86400_000).toISOString()},'fanduel',undefined,now).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',retimed,'fanduel',undefined,Date.parse(fightLeg.kickoff)+1).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',{...retimed,status:'in_progress'},'fanduel',undefined,now).status,'pending');
+    assert.equal(gradeSportsLeg(fightLeg,'MMA',retimed).status,'pending');
+
   }finally{db.close();}
 });
 
@@ -366,6 +380,8 @@ test('approved NBA/MMA stats share a durable daily allowance, default cache-only
     await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','MMA','fanduel');
     assert.equal(metered,0);
     const initialPublicCalls=publicCalls;
+    // Simulate 80 already-used results slots, leaving 20 of the approved 100.
+    db.prepare('INSERT INTO request_limits(bucket,window_start,used) VALUES(?,?,?)').run('paper:propline-final-stats',Math.floor(finalAt/86400_000)*86400_000,80);
     await gradeSportsWagers(db,mock,now+3600_000+1,'fixture-only-key','NBA','fanduel',true);
     assert.equal(metered,0);
     await gradeSportsWagers(db,mock,finalAt,'fixture-only-key','NBA','fanduel',true);

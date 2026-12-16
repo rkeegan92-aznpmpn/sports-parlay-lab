@@ -85,7 +85,7 @@ const deny=(retry:number,reason:string)=>Response.json({error:'Provider requests
   {status:429,headers:{'Retry-After':String(retry),'Cache-Control':'no-store','X-Parlay-Quota-Block':reason}});
 
 /** Reserve a request before calling the upstream, including pagination, retries and collector calls. */
-export function meteredFetch(db:Database.Database,provider:Provider,key:string,f:typeof fetch=fetch,clock:()=>number=Date.now,manualPropLineRefresh=false):typeof fetch {
+export function meteredFetch(db:Database.Database,provider:Provider,key:string,f:typeof fetch=fetch,clock:()=>number=Date.now,manualPropLineRefresh=false,approvedStatsLimit?:number):typeof fetch {
   const config=providers[provider];
   const scope=scopeKey(provider,key);
   return async(input,init)=>{
@@ -94,7 +94,14 @@ export function meteredFetch(db:Database.Database,provider:Provider,key:string,f
     if(oddsCacheOnly()&&!(provider==='propline'&&manualPropLineRefresh))return deny(3600,'disabled');
     const now=clock();
     const retry=db.transaction(()=>{
-      const limit=providerLimit(db,provider);
+      const normalLimit=providerLimit(db,provider);
+      // An explicit result-only allowance may increase the shared counter ceiling
+      // for documented free raw NBA/MMA final-stat endpoints, never for odds.
+      // Keep a zero configured global limit as a hard stop.
+      const approvedRawStats=provider==='propline'&&manualPropLineRefresh&&
+        /^\/v1\/sports\/(basketball_nba|mma_mixed_martial_arts)\/events\/\d+\/stats$/.test(url.pathname)&&!url.search&&
+        Number.isSafeInteger(approvedStatsLimit)&&approvedStatsLimit!>0&&approvedStatsLimit!<=100;
+      const limit=normalLimit>0&&approvedRawStats?Math.max(normalLimit,approvedStatsLimit!):normalLimit;
       if(limit===0)return deny(3600,'disabled');
       const until=cooldownUntil(db,provider,scope,now);
       if(until!==null)return deny(Math.ceil((until-now)/1000),'cooldown');

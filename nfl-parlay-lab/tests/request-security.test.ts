@@ -237,3 +237,25 @@ test('an explicit PropLine refresh honors the saved cap and recorded upstream co
   db.close();
  }
 });
+
+
+test('approved free results ceiling extends only documented NBA/MMA stats and keeps the zero stop and shared quota',async()=>{
+ const db=new Database(':memory:');db.exec(SCHEMA);
+ const previous=process.env.PARLAY_CACHE_ONLY;process.env.PARLAY_CACHE_ONLY='1';
+ const now=Date.parse('2026-12-06T12:00:00Z');const key='fixture-only-key';
+ const stats='https://api.prop-line.com/v1/sports/basketball_nba/events/100/stats';
+ const odds='https://api.prop-line.com/v1/sports/basketball_nba/odds';
+ let calls=0;
+ const upstream:typeof fetch=async()=>{calls++;return Response.json({});};
+ try{
+   setPropLineDailyLimit(db,1,now);
+   const allowed=meteredFetch(db,'propline',key,upstream,()=>now,true,100);
+   for(let i=0;i<100;i++)assert.equal((await allowed(stats)).status,200);
+   assert.equal((await allowed(stats)).headers.get('x-parlay-quota-block'),'daily-limit');
+   assert.equal((await allowed(odds)).headers.get('x-parlay-quota-block'),'daily-limit');
+   assert.equal((await allowed(stats+'?unexpected=true')).headers.get('x-parlay-quota-block'),'daily-limit');
+   assert.equal(calls,100);
+   setPropLineDailyLimit(db,0,now);
+   assert.equal((await allowed(stats)).headers.get('x-parlay-quota-block'),'disabled');
+ }finally{db.close();if(previous===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=previous;}
+});

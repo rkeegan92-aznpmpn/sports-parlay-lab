@@ -30,15 +30,28 @@ export function pendingSportsGrade(leg: Pick): LegGrade {
   return {rulesVersion, player:leg.player || leg.matchup, market:leg.market, side:leg.side, line:leg.line, status:'pending', hit:null, actual:null, reason:'awaiting-final-result'};
 }
 
-export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean): LegGrade {
+export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean,savedAt?:number): LegGrade {
   const pending = pendingSportsGrade(leg);
   if (body == null) return {...pending, reason:'final-result-unavailable'};
   const result = object(body);
   if (String(result.id) !== leg.event) return {...pending,reason:'result-event-id-mismatch'};
   if (result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key)) return {...pending,reason:'result-sport-mismatch'};
   if (name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away)) return {...pending,reason:'result-participants-mismatch'};
-  if (typeof result.commence_time !== 'string' || Date.parse(result.commence_time) !== Date.parse(leg.kickoff)) return {...pending,reason:'result-start-time-mismatch'};
-  const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff};
+  const savedStart=Date.parse(leg.kickoff),resultStart=typeof result.commence_time==='string'?Date.parse(result.commence_time):NaN;
+  const shifted=resultStart!==savedStart;
+  if(shifted){
+    // PropLine documents a stable fixture ID with mutable commence_time. Only
+    // reconcile an explicit final result with exact ID and ordered participants,
+    // a bounded same-day shift, and proof the wager and offer predate both times.
+    const eventDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Phoenix'});
+    const maxShift=(sport==='MMA'?6:sport==='NBA'?2:0)*3600_000;
+    if(result.status!=='final'||!maxShift||!Number.isFinite(savedStart)||!Number.isFinite(resultStart)||
+      Math.abs(resultStart-savedStart)>maxShift||eventDay.format(savedStart)!==eventDay.format(resultStart)||
+      savedAt===undefined||!Number.isFinite(savedAt)||savedAt>=Math.min(savedStart,resultStart)||
+      !(Date.parse(leg.observedAt)<Math.min(savedStart,resultStart)))return {...pending,reason:'result-start-time-mismatch'};
+  }
+  const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff,
+    ...(shifted?{identityMethod:'propline-exact-event-same-day-retiming',resolvedKickoff:new Date(resultStart).toISOString()}: {})};
   if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
   if (result.status !== 'final') return {...pending,reason:'event-not-final'};
   if(book==='underdog'&&sport==='MLB'&&leg.market.startsWith('batter_')){
@@ -160,21 +173,21 @@ function mlbGameId(body:unknown,leg:Pick):number|undefined {
   if(matches.length===1&&typeof id==='number'&&Number.isSafeInteger(id)&&id>0)return id;
 }
 
-export const PAPER_STATS_DAILY_LIMIT=20;
+export const PAPER_STATS_DAILY_LIMIT=100;
 const PAPER_STATS_CHECK_LIMIT=10;
 const DAY_MS=86_400_000;
 const PAPER_STATS_BUCKET='paper:propline-final-stats';
 
 export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, now: number, key = process.env.PROPLINE_API_KEY?.trim(), selectedSport?:PaperSport,selectedBook?:Book,allowStatsQuota=false) {
   let statsAttempts=0;
-  const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,w.ticket_json,g.legs_json AS previous
+  const rows = db.prepare(`SELECT w.id,w.sport,w.legs_json,w.stake_cents,w.ticket_json,w.created_at,g.legs_json AS previous
     FROM paper_wagers w JOIN paper_ticket_grades g ON w.id=g.ticket_id
     WHERE w.sport IN ('nfl-snapshot','nba','mlb','mma') AND (? IS NULL OR w.sport=?)
       AND (? IS NULL OR COALESCE(json_extract(w.ticket_json,'$.book'),'fanduel')=?)
       AND (g.finalized=0 OR w.created_at>=?) ORDER BY w.created_at,w.id`)
     .all(selectedSport?snapshotPaperSport(selectedSport):null,selectedSport?snapshotPaperSport(selectedSport):null,
       selectedBook??null,selectedBook??null,selectedSport?0:now-7*86400000) as {
-      id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;
+      id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;created_at:number;
     }[];
   const results = new Map<string, unknown>();
   const deferred = new Map<string,string>();
@@ -364,7 +377,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             }
             if(!results.has(cacheKey)){
             const url = `${PROPLINE_BASE}/sports/${SPORT_FEEDS[sport].key}/events/${leg.event}/stats`;
-            const response = await meteredFetch(db,'propline',key,f,()=>now,quotaStats)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
+            const response = await meteredFetch(db,'propline',key,f,()=>now,quotaStats,quotaStats?PAPER_STATS_DAILY_LIMIT:undefined)(url,{headers:{'X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(8000),cache:'no-store'});
             if (response.status === 429 || response.status === 401 || response.status === 403) paused = true;
             if (!response.ok && response.status !== 404) throw new Error('PropLine stats unavailable');
             result = response.ok ? await response.json() : null;
@@ -409,7 +422,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
           started=mlbStarted(lineups.get(pk),leg);
         }
       }
-      let grade = gradeSportsLeg(leg,sport,result,terms.book,started);
+      let grade = gradeSportsLeg(leg,sport,result,terms.book,started,row.created_at);
       if(quotaStats&&key&&result==null&&grade.status==='pending')grade={...grade,reason:deferred.get(cacheKey)??'propline-no-final-returned'};
       if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
       // With the approved PropLine allowance, do not retry the blocked ESPN
