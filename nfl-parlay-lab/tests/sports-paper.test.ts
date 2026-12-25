@@ -452,7 +452,7 @@ test('canonical PropLine IDs require verified request identity and preserve the 
     db.exec(SCHEMA);
     for(const sport of ['NBA','MMA'] as const){
       const {data,option}=fixture(db,sport,-110,4);
-      const leg=option.legs[0],event=data.find(e=>e.id===leg.event)!;
+      const leg=slatePicks(data,sport,'fanduel',now).find(p=>p.key===option.legs[0].key)!,event=data.find(e=>e.id===leg.event)!;
       const stats=sport==='MMA'?[{stat_type:'fight_winner',player_name:leg.home,stat_value:1}]:
         [{stat_type:'points',player_name:leg.player,player_id:leg.playerId,stat_value:4}];
       const body={...event,id:'98765',status:'final',stats};
