@@ -5,7 +5,7 @@ import {settlementOutcome} from '../lib/settle.ts';
 import {loadSchedule,loadFinalStats,resolveScheduledGame,statOf,normName,supportsStatMarket,type StatGame} from '../lib/providers/stats.ts';
 import {loadEspnSettlementStats} from '../lib/providers/espn.ts';
 import {currentSeason} from '../lib/service.ts';
-export interface LegGrade {rulesVersion?:string;resolvedPlayerId?:string;resolvedKickoff?:string;identityMethod?:string;player:string;pos?:string;market?:string;side?:string;line?:number|null;status:'settled'|'push'|'void'|'pending';hit:0|1|null;reason?:string;actual?:number|null;resultSource?:string;resultGameId?:string;resultDate?:string}
+export interface LegGrade {rulesVersion?:string;resolvedPlayerId?:string;resolvedEventId?:string;resolvedKickoff?:string;identityMethod?:string;player:string;pos?:string;market?:string;side?:string;line?:number|null;status:'settled'|'push'|'void'|'pending';hit:0|1|null;reason?:string;actual?:number|null;resultSource?:string;resultGameId?:string;resultDate?:string}
 export const finalized=(legs:LegGrade[])=>legs.length===6&&legs.every(l=>l&&['settled','push','void'].includes(l.status)&&(l.status!=='settled'||l.hit===0||l.hit===1));
 export function ticketGrade(legs:LegGrade[]):string {
  if(legs.length!==6)return 'pending';
