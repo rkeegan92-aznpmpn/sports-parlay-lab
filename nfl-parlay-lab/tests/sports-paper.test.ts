@@ -444,3 +444,116 @@ test('missing PropLine results cannot starve never-checked events after retry TT
     assert.equal(sportsPaperHistory(db,'NBA').availableCents,96000);
   }finally{db.close();if(old===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=old;}
 });
+
+
+test('canonical PropLine IDs require verified request identity and preserve the saved event and result contract',()=>{
+  const db=new Database(':memory:');
+  try{
+    db.exec(SCHEMA);
+    for(const sport of ['NBA','MMA'] as const){
+      const {data,option}=fixture(db,sport,-110,4);
+      const leg=slatePicks(data,sport,'fanduel',now).find(p=>p.key===option.legs[0].key)!,event=data.find(e=>e.id===leg.event)!;
+      const stats=sport==='MMA'?[{stat_type:'fight_winner',player_name:leg.home,stat_value:1}]:
+        [{stat_type:'points',player_name:leg.player,player_id:leg.playerId,stat_value:4}];
+      const body={...event,id:'98765',status:'final',stats};
+      const evidence={requestedEventId:leg.event,canonicalEventId:'98765'};
+      const grade=(result:unknown,identity=evidence,savedAt=now,pick=leg)=>gradeSportsLeg(pick,sport,result,'fanduel',undefined,savedAt,identity);
+      assert.equal(gradeSportsLeg(leg,sport,body,'fanduel',undefined,now).reason,'result-event-id-mismatch');
+      assert.equal(grade(body).hit,1);
+      assert.equal(grade(body).resultGameId,leg.event);
+      assert.equal(grade(body).resultDate,kickoff);
+      assert.equal(grade(body).resolvedEventId,'98765');
+      assert.equal(grade(body).identityMethod,'propline-canonical-stats-response');
+      assert.equal(grade(body,{...evidence,requestedEventId:'different'}).status,'pending');
+      assert.equal(grade(body,{...evidence,canonicalEventId:'98766'}).status,'pending');
+      assert.equal(grade({...body,id:'invalid'},{...evidence,canonicalEventId:'invalid'}).status,'pending');
+      assert.equal(grade({...body,status:'cancelled'}).status,'pending');
+      assert.equal(grade({...body,status:'in_progress'}).status,'pending');
+      assert.equal(grade({...body,sport_key:'other'}).status,'pending');
+      assert.equal(grade({...body,home_team:leg.away,away_team:leg.home}).status,'pending');
+      assert.equal(grade({...body,commence_time:'invalid'}).status,'pending');
+      assert.equal(grade(body,evidence,Date.parse(kickoff)).status,'pending');
+      assert.equal(grade(body,evidence,now,{...leg,observedAt:kickoff}).status,'pending');
+      assert.equal(grade({...body,commence_time:new Date(Date.parse(kickoff)+86400_000).toISOString()}).status,'pending');
+      const limit=sport==='NBA'?2:6;
+      assert.equal(grade({...body,commence_time:new Date(Date.parse(kickoff)+(limit*3600_000)+1).toISOString()}).status,'pending');
+      const retimed=new Date(Date.parse(kickoff)+30*60_000).toISOString();
+      const changed=grade({...body,commence_time:retimed});
+      assert.equal(changed.hit,1);
+      assert.equal(changed.resolvedKickoff,retimed);
+      assert.equal(changed.identityMethod,'propline-canonical-stats-response-same-day-retiming');
+    }
+  }finally{db.close();}
+});
+
+test('merged final NBA and MMA results settle on the approved stats path, cache exact request evidence and reconcile only once',async()=>{
+  const old=process.env.PARLAY_CACHE_ONLY;
+  process.env.PARLAY_CACHE_ONLY='1';
+  try{
+    for(const sport of ['NBA','MMA'] as const){
+      const db=new Database(':memory:'),fresh=new Database(':memory:');
+      try{
+        db.exec(SCHEMA);fresh.exec(SCHEMA);
+        const {data,id,option}=fixture(db,sport,-110,4);
+        const saved=saveSportsWager(db,sport,'Safer',4,id,now);
+        const savedLegs=(db.prepare('SELECT legs_json FROM paper_wagers WHERE id=?').get(saved.id) as {legs_json:string}).legs_json;
+        const put=db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?)');
+        const finalByUrl=new Map<string,unknown>();
+        const finalAt=now+5*3600_000;
+        for(const leg of option.legs){
+          const event=data.find(e=>e.id===leg.event)!;
+          const stats=sport==='MMA'?[{stat_type:'fight_winner',player_name:leg.home,stat_value:1}]:
+            [{stat_type:'points',player_name:leg.player,player_id:leg.playerId,stat_value:4}];
+          const body={...event,id:String(Number(leg.event)+1000),status:'final',stats};
+          finalByUrl.set('/v1/sports/'+SPORT_FEEDS[sport].key+'/events/'+leg.event+'/stats',body);
+          // Legacy/copy-only result bodies do not establish alias provenance.
+          put.run('sports-paper-stats:v1:'+sport+':'+leg.event,JSON.stringify(body),finalAt);
+        }
+        let calls=0;
+        const mock:typeof fetch=async(input,init)=>{
+          const url=new URL(String(input));
+          assert.equal(url.origin,'https://api.prop-line.com');
+          assert.equal(init?.redirect,'error');
+          assert.equal(new Headers(init?.headers).get('X-API-Key'),'fixture-only-key');
+          assert.ok(finalByUrl.has(url.pathname));
+          calls++;
+          return Response.json(finalByUrl.get(url.pathname));
+        };
+        await gradeSportsWagers(db,mock,finalAt,'fixture-only-key',sport,'fanduel',true);
+        assert.equal(calls,0);
+        assert.ok(sportsPaperHistory(db,sport).wagers[0].grades.every(g=>g.status==='pending'&&g.reason==='result-event-id-mismatch'));
+        const refreshed=finalAt+6*3600_000;
+        const check=await gradeSportsWagers(db,mock,refreshed,'fixture-only-key',sport,'fanduel',true);
+        assert.equal(check.statsRequestsAttempted,4);
+        assert.equal(calls,4);
+        reconcilePaperLedger(db,refreshed);
+        const history=sportsPaperHistory(db,sport);
+        assert.equal(history.wagers[0].status,'win');
+        assert.ok(history.wagers[0].grades.every((g,i)=>g.resultGameId===option.legs[i].event&&
+          g.resolvedEventId===String(Number(option.legs[i].event)+1000)&&g.identityMethod==='propline-canonical-stats-response'));
+        assert.equal((db.prepare('SELECT legs_json FROM paper_wagers WHERE id=?').get(saved.id) as {legs_json:string}).legs_json,savedLegs);
+        await gradeSportsWagers(db,mock,refreshed+1000,'fixture-only-key',sport,'fanduel',true);
+        reconcilePaperLedger(db,refreshed+1000);
+        assert.equal(calls,4);
+        assert.equal(sportsPaperHistory(db,sport).availableCents,history.availableCents);
+        assert.equal((db.prepare("SELECT count(*) AS n FROM paper_ledger WHERE kind='settlement'").get() as {n:number}).n,1);
+
+        // A distinct in-memory database containing the saved request cache may
+        // settle without refetching; modifying the matching cached body breaks proof.
+        const again=fixture(fresh,sport,-110,4);
+        saveSportsWager(fresh,sport,'Safer',4,again.id,now);
+        const cacheRows=db.prepare("SELECT key,value,fetched_at FROM cache WHERE key LIKE 'sports-paper-stats:v1:%'").all() as {key:string;value:string;fetched_at:number}[];
+        assert.equal(cacheRows.length,8);
+        const write=fresh.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?)');
+        const victim='sports-paper-stats:v1:'+sport+':'+option.legs[0].event;
+        for(const row of cacheRows)write.run(row.key,row.key===victim?row.value+' ':row.value,row.fetched_at);
+        await gradeSportsWagers(fresh,mock,refreshed+1000,'fixture-only-key',sport,'fanduel',true);
+        assert.equal(calls,4);
+        const cachedGrades=sportsPaperHistory(fresh,sport).wagers[0].grades;
+        assert.equal(cachedGrades[0].reason,'result-event-id-mismatch');
+        assert.ok(cachedGrades.slice(1).every(g=>g.status==='settled'));
+        assert.equal(sportsPaperHistory(fresh,sport).wagers[0].status,'pending');
+      }finally{db.close();fresh.close();}
+    }
+  }finally{if(old===undefined)delete process.env.PARLAY_CACHE_ONLY;else process.env.PARLAY_CACHE_ONLY=old;}
+});

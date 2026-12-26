@@ -3,6 +3,7 @@ import {oddsCacheOnly} from './providerMode.ts';
 import {meteredFetch} from './providerQuota.ts';
 import {takeRequestSlot} from './requestSecurity.ts';
 import type Database from 'better-sqlite3';
+import {createHash} from 'node:crypto';
 import { SPORT_FEEDS, type FeedSport, type Pick, type Book } from '../lib/sports/slate.ts';
 import { contractHit, contractPush } from '../lib/propMarkets.ts';
 import { paperPayout } from '../lib/paper.ts';
@@ -30,18 +31,38 @@ export function pendingSportsGrade(leg: Pick): LegGrade {
   return {rulesVersion, player:leg.player || leg.matchup, market:leg.market, side:leg.side, line:leg.line, status:'pending', hit:null, actual:null, reason:'awaiting-final-result'};
 }
 
-export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean,savedAt?:number): LegGrade {
+type CanonicalStatsIdentity={requestedEventId:string;canonicalEventId:string};
+const numericId=(value:unknown):string|undefined=>typeof value==='string'&&/^[1-9]\d*$/.test(value)?value:
+  typeof value==='number'&&Number.isSafeInteger(value)&&value>0?String(value):undefined;
+function canonicalStatsIdentity(sport:PaperSport,requestedEventId:string,body:unknown):CanonicalStatsIdentity|undefined{
+  const canonicalEventId=numericId(object(body).id);
+  if((sport==='NBA'||sport==='MMA')&&numericId(requestedEventId)&&canonicalEventId&&canonicalEventId!==requestedEventId)
+    return {requestedEventId,canonicalEventId};
+}
+const statsDigest=(serialized:string)=>createHash('sha256').update(serialized).digest('hex');
+
+export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:Book='fanduel',started?:boolean,savedAt?:number,verifiedIdentity?:CanonicalStatsIdentity): LegGrade {
   const pending = pendingSportsGrade(leg);
   if (body == null) return {...pending, reason:'final-result-unavailable'};
   const result = object(body);
-  if (String(result.id) !== leg.event) return {...pending,reason:'result-event-id-mismatch'};
+  const alias=String(result.id)!==leg.event;
+  // PropLine serves merged event IDs at the original event-specific stats URL.
+  // A mismatched body alone is not proof: the collector must have verified the
+  // exact request, and the returned fixture still has to match the saved one.
+  if(alias){
+    const observed=canonicalStatsIdentity(sport,leg.event,body);
+    if(!observed||!verifiedIdentity||observed.requestedEventId!==verifiedIdentity.requestedEventId||
+      observed.canonicalEventId!==verifiedIdentity.canonicalEventId)return {...pending,reason:'result-event-id-mismatch'};
+    if(result.status!=='final')return {...pending,reason:'event-not-final'};
+    if(!name(leg.home)||!name(leg.away)||name(leg.home)===name(leg.away))return {...pending,reason:'result-participants-mismatch'};
+  }
   if (result.sport_key !== (leg.sportKey ?? SPORT_FEEDS[sport].key)) return {...pending,reason:'result-sport-mismatch'};
   if (name(result.home_team) !== name(leg.home) || name(result.away_team) !== name(leg.away)) return {...pending,reason:'result-participants-mismatch'};
   const savedStart=Date.parse(leg.kickoff),resultStart=typeof result.commence_time==='string'?Date.parse(result.commence_time):NaN;
   const shifted=resultStart!==savedStart;
-  if(shifted){
-    // PropLine documents a stable fixture ID with mutable commence_time. Only
-    // reconcile an explicit final result with exact ID and ordered participants,
+  if(shifted||alias){
+    // PropLine documents mutable commence_time. Only reconcile an explicit
+    // final result with verified requested ID and ordered participants,
     // a bounded same-day shift, and proof the wager and offer predate both times.
     const eventDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Phoenix'});
     const maxShift=(sport==='MMA'?6:sport==='NBA'?2:0)*3600_000;
@@ -51,7 +72,10 @@ export function gradeSportsLeg(leg: Pick, sport: PaperSport, body: unknown,book:
       !(Date.parse(leg.observedAt)<Math.min(savedStart,resultStart)))return {...pending,reason:'result-start-time-mismatch'};
   }
   const proof = {resultSource:'propline', resultGameId:leg.event, resultDate:leg.kickoff,
-    ...(shifted?{identityMethod:'propline-exact-event-same-day-retiming',resolvedKickoff:new Date(resultStart).toISOString()}: {})};
+    ...(alias?{resolvedEventId:verifiedIdentity!.canonicalEventId,
+      identityMethod:shifted?'propline-canonical-stats-response-same-day-retiming':'propline-canonical-stats-response'}:
+      shifted?{identityMethod:'propline-exact-event-same-day-retiming'}:{}),
+    ...(shifted?{resolvedKickoff:new Date(resultStart).toISOString()}: {})};
   if (result.status === 'cancelled') return {...pending, ...proof, status:'void', reason:'verified-event-cancelled'};
   if (result.status !== 'final') return {...pending,reason:'event-not-final'};
   if(book==='underdog'&&sport==='MLB'&&leg.market.startsWith('batter_')){
@@ -190,6 +214,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       id:number; sport:string; legs_json:string; stake_cents:number; previous:string;ticket_json:string;created_at:number;
     }[];
   const results = new Map<string, unknown>();
+  const verifiedIdentities = new Map<string,CanonicalStatsIdentity>();
   const deferred = new Map<string,string>();
   // Prefer never-checked events, then the oldest cache entries. A repeatedly
   // unavailable old result must not monopolize the shared NBA/MMA quota.
@@ -361,6 +386,13 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
       if (!results.has(cacheKey)) {
         const cached = db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(cacheKey) as {value:string;fetched_at:number}|undefined;
         let result: unknown = cached ? JSON.parse(cached.value) : null;
+        // Bind alias evidence to the exact bytes saved by the event-specific
+        // HTTP 200 request. Old raw caches without request evidence remain untrusted.
+        const evidenceKey=cacheKey+':verified-request';
+        const cachedEvidence=db.prepare('SELECT value,fetched_at FROM cache WHERE key=?').get(evidenceKey) as {value:string;fetched_at:number}|undefined;
+        const cachedIdentity=cached&&cachedEvidence&&cachedEvidence.fetched_at===cached.fetched_at&&
+          cachedEvidence.value===statsDigest(cached.value)?canonicalStatsIdentity(sport,leg.event,result):undefined;
+        let verifiedIdentity=cachedIdentity;
         const terminal=['final','cancelled'].includes(String(object(result).status));
         const ttl=quotaStats?(terminal?6*3600_000:60*60_000):terminal&&!selectedSport ? 6*3600_000 : 15*60_000;
         if (key && (!oddsCacheOnly()||quotaStats) && !paused && (!cached || now-cached.fetched_at >= ttl)) {
@@ -382,11 +414,22 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
             if (!response.ok && response.status !== 404) throw new Error('PropLine stats unavailable');
             result = response.ok ? await response.json() : null;
             if (JSON.stringify(result).includes(key)) throw new Error('Unsafe response');
-            db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at').run(cacheKey,JSON.stringify(result),now);
+            const serialized=JSON.stringify(result);
+            const observedIdentity=response.status===200&&!response.redirected?canonicalStatsIdentity(sport,leg.event,result):undefined;
+            db.transaction(()=>{
+              const put=db.prepare('INSERT INTO cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at WHERE excluded.fetched_at>=cache.fetched_at');
+              const written=put.run(cacheKey,serialized,now);
+              if(written.changes&&(sport==='NBA'||sport==='MMA')){
+                // Clear old evidence when the new body was not a canonical-ID response.
+                put.run(evidenceKey,observedIdentity?statsDigest(serialized):'',now);
+              }
+            }).immediate();
+            verifiedIdentity=observedIdentity;
             }
           } catch {
             paused = true;
             result = cached ? JSON.parse(cached.value) : null;
+            verifiedIdentity=cachedIdentity;
             providerErrors.add('PropLine box scores unavailable. Verified prior paper grades were retained.');
             if(quotaStats)deferred.set(cacheKey,'propline-results-unavailable');
           }
@@ -394,6 +437,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
         else if (sport!=='NBA' && sport!=='MMA' && !key && !cached) providerErrors.add('PropLine box scores are not configured for sports paper grading.');
         if(quotaStats&&paused&&!cached&&!results.has(cacheKey)&&!deferred.has(cacheKey))deferred.set(cacheKey,'propline-results-deferred');
         results.set(cacheKey,result);
+        if(verifiedIdentity)verifiedIdentities.set(cacheKey,verifiedIdentity);
       }
       const result=results.get(cacheKey);
       let started:boolean|undefined;
@@ -422,7 +466,7 @@ export async function gradeSportsWagers(db: Database.Database, f: typeof fetch, 
           started=mlbStarted(lineups.get(pk),leg);
         }
       }
-      let grade = gradeSportsLeg(leg,sport,result,terms.book,started,row.created_at);
+      let grade = gradeSportsLeg(leg,sport,result,terms.book,started,row.created_at,verifiedIdentities.get(cacheKey));
       if(quotaStats&&key&&result==null&&grade.status==='pending')grade={...grade,reason:deferred.get(cacheKey)??'propline-no-final-returned'};
       if(sport==='NFL'&&grade.status==='pending')grade=await freeNflGrade(leg);
       // With the approved PropLine allowance, do not retry the blocked ESPN
